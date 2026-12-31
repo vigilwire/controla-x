@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Controla-X
+Comment=Set up and test Xbox controllers
+Exec=controla-x
+Icon=input-gaming
+Terminal=false
+Categories=Settings;HardwareSettings;
+StartupWMClass=controla-x

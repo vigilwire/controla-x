@@ -1,0 +1,299 @@
+diff --git a/bus/bus.c b/bus/bus.c
+index 10e6af1..26eaa0e 100644
+--- a/bus/bus.c
++++ b/bus/bus.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/hex.h>
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/idr.h>
+@@ -82,6 +83,7 @@ static const struct attribute_group gip_client_group = {
+ /*
+  * profiles/page_20 to page_2b: one stored profile page of an Elite Series 2
+  * as hex: flags, page, length, data. Reading one asks the controller for it.
++ * Writing takes the data alone, whole, and stores it on the controller.
+  */
+ static ssize_t gip_profile_page_show(struct device *dev,
+ 				     struct device_attribute *attr, char *buf)
+@@ -101,10 +103,33 @@ static ssize_t gip_profile_page_show(struct device *dev,
+ 			  reply.length, &reply);
+ }
+ 
++static ssize_t gip_profile_page_store(struct device *dev,
++				      struct device_attribute *attr,
++				      const char *buf, size_t count)
++{
++	struct dev_ext_attribute *ext =
++		container_of(attr, struct dev_ext_attribute, attr);
++	u8 data[GIP_PROFILE_MAPPING_LEN];
++	size_t digits = count;
++	int err;
++
++	if (digits && buf[digits - 1] == '\n')
++		digits--;
++	if (digits % 2 || digits / 2 > sizeof(data) ||
++	    hex2bin(data, buf, digits / 2))
++		return -EINVAL;
++
++	err = gip_write_profile_page(to_gip_client(dev),
++				     (unsigned long)ext->var, data, digits / 2);
++
++	return err ? err : count;
++}
++
+ #define GIP_PROFILE_PAGE(_page)						\
+ 	static struct dev_ext_attribute gip_profile_page_##_page = {	\
+-		.attr = __ATTR(page_##_page, 0444,			\
+-			       gip_profile_page_show, NULL),		\
++		.attr = __ATTR(page_##_page, 0644,			\
++			       gip_profile_page_show,			\
++			       gip_profile_page_store),			\
+ 		.var = (void *)0x##_page##UL,				\
+ 	}
+ 
+diff --git a/bus/protocol.c b/bus/protocol.c
+index 006f158..824fdd0 100644
+--- a/bus/protocol.c
++++ b/bus/protocol.c
+@@ -30,7 +30,9 @@
+ 
+ #define GIP_VKEY_LEFT_WIN 0x5b
+ 
++#define GIP_ELITE_CONFIG_WRITE 0x01
+ #define GIP_ELITE_CONFIG_READ 0x02
++#define GIP_ELITE_CONFIG_COMMIT 0x03
+ #define GIP_PROFILE_TRIES 2
+ #define GIP_PROFILE_TIMEOUT msecs_to_jiffies(1200)
+ 
+@@ -857,48 +859,38 @@ int gip_init_extra_data(struct gip_client *client)
+ }
+ EXPORT_SYMBOL_GPL(gip_init_extra_data);
+ 
++static u8 gip_profile_page_len(u8 page)
++{
++	/* even pages hold the button mapping, odd pages the stick curves */
++	return page & 1 ? GIP_PROFILE_CURVES_LEN : GIP_PROFILE_MAPPING_LEN;
++}
++
+ /*
+- * Read one page of the profiles stored on an Elite Series 2. Only the read
+- * sub-command is ever sent, and only for the known profile pages.
++ * Send one configuration request and wait for its reply. The caller holds
++ * the reader's lock.
+  */
+-int gip_read_profile_page(struct gip_client *client, u8 page,
+-			  struct gip_profile_reply *reply)
++static int gip_elite_config(struct gip_client *client, u8 page, u8 *data,
++			    u32 len, struct gip_profile_reply *reply)
+ {
+ 	struct gip_profile_reader *reader = &client->profile;
+-	/* even pages hold the button mapping, odd pages the stick curves */
+-	u8 data[] = {
+-		GIP_ELITE_CONFIG_READ,
+-		page,
+-		page & 1 ? GIP_PROFILE_CURVES_LEN : GIP_PROFILE_MAPPING_LEN,
++	struct gip_header hdr = {
++		.command = GIP_CMD_ELITE_CONFIG,
++		.options = client->id | GIP_OPT_ACKNOWLEDGE,
++		.packet_length = len,
+ 	};
+ 	unsigned long flags;
+-	int tries, err;
+-
+-	if (page < GIP_PROFILE_PAGE_FIRST || page > GIP_PROFILE_PAGE_LAST)
+-		return -EINVAL;
+-
+-	err = mutex_lock_interruptible(&reader->lock);
+-	if (err)
+-		return err;
++	long left;
++	int err;
+ 
+ 	spin_lock_irqsave(&reader->reply_lock, flags);
+ 	reinit_completion(&reader->done);
+-	reader->wanted = page;
++	reader->wanted_op = data[0];
++	reader->wanted_page = page;
+ 	spin_unlock_irqrestore(&reader->reply_lock, flags);
+ 
+-	err = -ETIMEDOUT;
+-	for (tries = 0; tries < GIP_PROFILE_TRIES && err == -ETIMEDOUT; tries++) {
+-		struct gip_header hdr = {
+-			.command = GIP_CMD_ELITE_CONFIG,
+-			.options = client->id | GIP_OPT_ACKNOWLEDGE,
+-			.packet_length = sizeof(data),
+-		};
+-		long left;
+-
+-		err = gip_send_pkt(client, &hdr, data);
+-		if (err)
+-			break;
+-
++	/* a whole mapping page fits into one packet, as the controller's do */
++	err = gip_send_pkt_simple(client, &hdr, data);
++	if (!err) {
+ 		left = wait_for_completion_interruptible_timeout(&reader->done,
+ 								 GIP_PROFILE_TIMEOUT);
+ 		if (left < 0)
+@@ -908,11 +900,71 @@ int gip_read_profile_page(struct gip_client *client, u8 page,
+ 	}
+ 
+ 	spin_lock_irqsave(&reader->reply_lock, flags);
+-	reader->wanted = 0;
+-	if (!err)
++	reader->wanted_op = 0;
++	if (!err && reply)
+ 		*reply = reader->reply;
+ 	spin_unlock_irqrestore(&reader->reply_lock, flags);
+ 
++	return err;
++}
++
++/* Read one page of the profiles stored on an Elite Series 2 */
++int gip_read_profile_page(struct gip_client *client, u8 page,
++			  struct gip_profile_reply *reply)
++{
++	struct gip_profile_reader *reader = &client->profile;
++	u8 data[] = { GIP_ELITE_CONFIG_READ, page, gip_profile_page_len(page) };
++	int tries, err;
++
++	if (page < GIP_PROFILE_PAGE_FIRST || page > GIP_PROFILE_PAGE_LAST)
++		return -EINVAL;
++
++	err = mutex_lock_interruptible(&reader->lock);
++	if (err)
++		return err;
++
++	err = -ETIMEDOUT;
++	for (tries = 0; tries < GIP_PROFILE_TRIES && err == -ETIMEDOUT; tries++)
++		err = gip_elite_config(client, page, data, sizeof(data), reply);
++
++	mutex_unlock(&reader->lock);
++
++	return err;
++}
++
++/*
++ * Write one profile page: unlock, write, commit. Nothing is repeated after an
++ * error; the caller has to read the page to know what is stored. The command
++ * that reloads the profiles (0x07) is left out on purpose, because it very
++ * likely makes the controller fall back to its first profile.
++ */
++int gip_write_profile_page(struct gip_client *client, u8 page,
++			   const u8 *data, u32 len)
++{
++	struct gip_profile_reader *reader = &client->profile;
++	u8 commit[] = { GIP_ELITE_CONFIG_COMMIT };
++	u8 write[3 + GIP_PROFILE_MAPPING_LEN] = {
++		GIP_ELITE_CONFIG_WRITE, page, len,
++	};
++	int err;
++
++	if (page < GIP_PROFILE_PAGE_FIRST || page > GIP_PROFILE_PAGE_LAST ||
++	    len != gip_profile_page_len(page))
++		return -EINVAL;
++
++	memcpy(write + 3, data, len);
++
++	err = mutex_lock_interruptible(&reader->lock);
++	if (err)
++		return err;
++
++	/* the same command unlocks before and commits after a write */
++	err = gip_elite_config(client, 0, commit, sizeof(commit), NULL);
++	if (!err)
++		err = gip_elite_config(client, page, write, 3 + len, NULL);
++	if (!err)
++		err = gip_elite_config(client, 0, commit, sizeof(commit), NULL);
++
+ 	mutex_unlock(&reader->lock);
+ 
+ 	return err;
+@@ -1780,25 +1832,40 @@ static int gip_handle_pkt_elite_config(struct gip_client *client, void *data,
+ 	struct gip_profile_reader *reader = &client->profile;
+ 	struct gip_profile_reply *reply = data + 1;
+ 	u32 head = 1 + offsetof(struct gip_profile_reply, data);
++	u32 reply_len = 0;
++	u8 op, page = 0;
+ 	unsigned long flags;
+-	u8 expected;
+ 
+-	if (len < head || *(u8 *)data != GIP_ELITE_CONFIG_READ)
++	if (len < 2)
+ 		return 0;
+ 
+-	expected = reply->page & 1 ? GIP_PROFILE_CURVES_LEN :
+-				     GIP_PROFILE_MAPPING_LEN;
+-	if (reply->length != expected || len < head + expected)
++	op = *(u8 *)data;
++	switch (op) {
++	case GIP_ELITE_CONFIG_READ:
++		if (len < head || reply->length != gip_profile_page_len(reply->page) ||
++		    len < head + reply->length)
++			return 0;
++		page = reply->page;
++		reply_len = head - 1 + reply->length;
++		break;
++	case GIP_ELITE_CONFIG_WRITE:
++		if (len < 3)
++			return 0;
++		page = reply->page;
++		break;
++	case GIP_ELITE_CONFIG_COMMIT:
++		break;
++	default:
+ 		return 0;
++	}
+ 
+ 	spin_lock_irqsave(&reader->reply_lock, flags);
+ 
+ 	/* late and repeated replies are not wanted any more */
+-	if (reader->wanted && reader->wanted == reply->page) {
++	if (reader->wanted_op == op && reader->wanted_page == page) {
+ 		memset(&reader->reply, 0, sizeof(reader->reply));
+-		memcpy(&reader->reply, reply,
+-		       offsetof(struct gip_profile_reply, data) + expected);
+-		reader->wanted = 0;
++		memcpy(&reader->reply, reply, reply_len);
++		reader->wanted_op = 0;
+ 		complete(&reader->done);
+ 	}
+ 
+diff --git a/bus/protocol.h b/bus/protocol.h
+index 57e2bd7..159f99c 100644
+--- a/bus/protocol.h
++++ b/bus/protocol.h
+@@ -95,7 +95,7 @@ struct gip_chunk_buffer {
+ 	u8 data[];
+ };
+ 
+-/* The stored profiles of an Elite Series 2, read one page at a time */
++/* The stored profiles of an Elite Series 2, one page at a time */
+ #define GIP_PROFILE_PAGE_FIRST 0x20
+ #define GIP_PROFILE_PAGE_LAST 0x2b
+ #define GIP_PROFILE_MAPPING_LEN 56
+@@ -113,9 +113,10 @@ struct gip_profile_reader {
+ 	struct mutex lock;
+ 	struct completion done;
+ 
+-	/* protects wanted and reply */
++	/* protects everything below */
+ 	spinlock_t reply_lock;
+-	u8 wanted;
++	u8 wanted_op;
++	u8 wanted_page;
+ 	struct gip_profile_reply reply;
+ };
+ 
+@@ -177,6 +178,8 @@ int gip_init_extra_data(struct gip_client *client);
+ int gip_send_get_serial_number(struct gip_client *client);
+ int gip_read_profile_page(struct gip_client *client, u8 page,
+ 			  struct gip_profile_reply *reply);
++int gip_write_profile_page(struct gip_client *client, u8 page,
++			   const u8 *data, u32 len);
+ 
+ bool gip_has_interface(struct gip_client *client, const guid_t *guid);
+ int gip_set_encryption_key(struct gip_client *client, u8 *key, int len);

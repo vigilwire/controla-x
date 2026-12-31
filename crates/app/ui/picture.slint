@@ -1,0 +1,274 @@
+// The controller picture with its clickable parts. All positions come in
+// picture pixels and are scaled here.
+import { Theme, Label } from "widgets.slint";
+
+export struct PartData {
+    name: string,
+    path: string,
+    tab: bool,
+    label: string,
+    // "view" or "menu" for a drawn symbol.
+    icon: string,
+    label-x: float,
+    label-y: float,
+    top: float,
+    width: float,
+    height: float,
+}
+
+// How a part looks while the controller is tested.
+export struct MarkData {
+    down: bool,
+    // A trigger being read: it fills from the bottom and shows its share.
+    trigger: bool,
+    percent: int,
+}
+
+export struct DotData {
+    x: float,
+    y: float,
+    center-x: float,
+    center-y: float,
+    ring: float,
+}
+
+export struct LightData {
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    color: color,
+    on: bool,
+}
+
+// A path in picture pixels, as large as the picture.
+component Outline inherits Path {
+    in property <float> pw;
+    in property <float> ph;
+    viewbox-width: pw;
+    viewbox-height: ph;
+}
+
+export component Picture inherits Rectangle {
+    in property <image> source;
+    in property <float> picture-width: 1;
+    in property <float> picture-height: 1;
+    // Logical pixels per picture pixel.
+    in property <float> zoom: 1;
+    in property <[PartData]> parts;
+    in property <[LightData]> lights;
+    // In the order of the parts.
+    in property <[MarkData]> marks;
+    in property <[DotData]> dots;
+    in property <string> selected;
+    in property <string> hovered;
+    in property <color> ring: Theme.amber;
+    // Only the lights and what is pressed; no names.
+    in property <bool> bare;
+    out property <bool> under-pointer: touch.has-hover;
+    callback hover(float, float);
+    callback leave;
+    callback click(float, float);
+    width: picture-width * zoom * 1px;
+    height: picture-height * zoom * 1px;
+
+    // Tabs are not in the picture: they are filled shapes of their own.
+    for part[i] in root.parts: Rectangle {
+        if part.tab && !root.bare: Outline {
+            pw: root.picture-width;
+            ph: root.picture-height;
+            width: parent.width;
+            height: parent.height;
+            commands: part.path;
+            fill: part.name == root.hovered ? #46525e : Theme.raised;
+            stroke: Theme.line;
+            stroke-width: 1.5px;
+        }
+
+        if part.tab && !root.bare && root.marks[i].percent > 0: Rectangle {
+            x: 0;
+            y: (part.top + part.height * (1 - root.marks[i].percent / 100)) * root.zoom * 1px;
+            width: parent.width;
+            height: part.height * root.marks[i].percent / 100 * root.zoom * 1px;
+            clip: true;
+            Outline {
+                x: 0;
+                y: -parent.y;
+                pw: root.picture-width;
+                ph: root.picture-height;
+                width: root.width;
+                height: root.height;
+                commands: part.path;
+                fill: Theme.text;
+                stroke: #10161b;
+                stroke-width: 2px;
+            }
+        }
+    }
+
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.source;
+        image-fit: fill;
+    }
+
+    // Painted over the lights in the picture, so none looks lit by itself.
+    for light in root.lights: Rectangle {
+        x: (light.x - 1) * root.zoom * 1px;
+        y: (light.y - 1) * root.zoom * 1px;
+        width: (light.width + 2) * root.zoom * 1px;
+        height: (light.height + 2) * root.zoom * 1px;
+        border-radius: root.zoom * 3px;
+        background: light.on ? light.color : #23272c;
+        border-width: light.on ? 1px : 0px;
+        border-color: #10161b;
+    }
+
+    for part[i] in root.parts: Rectangle {
+        property <bool> down: root.marks[i].down;
+        // Too thin for letters, as the bumpers seen on the stage.
+        property <bool> thin: root.bare && part.width > 2.6 * part.height;
+
+        // Pressed: a light shape with a dark edge.
+        // On the stage: a white rim, and the letter in it.
+        if down && !part.tab && root.bare: Outline {
+            pw: root.picture-width;
+            ph: root.picture-height;
+            width: parent.width;
+            height: parent.height;
+            commands: part.path;
+            fill: !thin && (part.label != "" || part.icon != "") ? #0d1114 : #f4f9fa40;
+            stroke: #f4f9fa;
+            stroke-width: 4px;
+        }
+
+        if down && !part.tab && !root.bare: Outline {
+            pw: root.picture-width;
+            ph: root.picture-height;
+            width: parent.width;
+            height: parent.height;
+            commands: part.path;
+            fill: #f3f6f8e6;
+            stroke: #10161b;
+            stroke-width: 4px;
+        }
+
+        if part.name == root.hovered && !part.tab: Outline {
+            pw: root.picture-width;
+            ph: root.picture-height;
+            width: parent.width;
+            height: parent.height;
+            commands: part.path;
+            fill: #ffffff29;
+        }
+
+        if part.name == root.selected: Outline {
+            pw: root.picture-width;
+            ph: root.picture-height;
+            width: parent.width;
+            height: parent.height;
+            commands: part.path;
+            stroke: #10161b;
+            stroke-width: 9px;
+        }
+
+        if part.name == root.selected: Outline {
+            pw: root.picture-width;
+            ph: root.picture-height;
+            width: parent.width;
+            height: parent.height;
+            commands: part.path;
+            stroke: root.ring;
+            stroke-width: 4px;
+        }
+
+        if part.label != "" && !root.marks[i].trigger && (!root.bare || (down && !thin)): Label {
+            x: part.label-x * root.zoom * 1px - self.width / 2;
+            y: part.label-y * root.zoom * 1px - self.height / 2;
+            text: part.label;
+            // Long flat parts (the bumpers) are curved: less room than their box.
+            font-size: clamp(min(part.width, part.height) * root.zoom * (part.width > 2.6 * part.height ? 0.36px : 0.65px), 11px, 22px);
+            font-weight: 600;
+            color: parent.down && !root.bare ? Theme.ink : Theme.text;
+        }
+
+        // The View and Menu symbols, on a 36 by 36 grid around the middle.
+        if part.icon != "" && (!root.bare || down): Path {
+            property <length> side: min(part.width, part.height) * root.zoom * (root.bare ? 0.55px : 0.75px);
+            x: part.label-x * root.zoom * 1px - self.side / 2;
+            y: part.label-y * root.zoom * 1px - self.side / 2;
+            width: self.side;
+            height: self.side;
+            viewbox-width: 36;
+            viewbox-height: 36;
+            commands: part.icon == "view"
+                ? "M7 21H3V3H23V11M13 15H33V33H13Z"
+                : "M2 7H34M2 18H34M2 29H34";
+            stroke: parent.down && !root.bare ? Theme.ink : Theme.text;
+            stroke-width: 1.8px;
+        }
+    }
+
+    for dot in root.bare ? [] : root.dots: Rectangle {
+        Rectangle {
+            x: (dot.center-x - dot.ring) * root.zoom * 1px;
+            y: (dot.center-y - dot.ring) * root.zoom * 1px;
+            width: 2 * dot.ring * root.zoom * 1px;
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 1.5px;
+            border-color: Theme.soft;
+        }
+
+        Rectangle {
+            x: dot.x * root.zoom * 1px - self.width / 2;
+            y: dot.y * root.zoom * 1px - self.height / 2;
+            width: max(14px, 34 * root.zoom * 1px);
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 3px;
+            border-color: #10161b;
+            background: Theme.text;
+        }
+    }
+
+    // On a plate of its own: the fill passes behind it.
+    for part[i] in root.parts: Rectangle {
+        if root.marks[i].trigger && !root.bare: Rectangle {
+            x: part.label-x * root.zoom * 1px - self.width / 2;
+            y: part.label-y * root.zoom * 1px - self.height / 2;
+            width: words.preferred-width + 10px;
+            height: 20px;
+            border-radius: 4px;
+            background: Theme.ink;
+            words := Label {
+                // No "0%" at rest: next to a bumper it looks like its value.
+                text: root.marks[i].percent > 0 ? part.label + " " + root.marks[i].percent + "%" : part.label;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.hovered != "" ? pointer : default;
+        moved => {
+            root.hover(self.mouse-x / 1px / root.zoom, self.mouse-y / 1px / root.zoom);
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.move) {
+                root.hover(self.mouse-x / 1px / root.zoom, self.mouse-y / 1px / root.zoom);
+            }
+        }
+        changed has-hover => {
+            if (!self.has-hover) {
+                root.leave();
+            }
+        }
+        clicked => {
+            root.click(self.mouse-x / 1px / root.zoom, self.mouse-y / 1px / root.zoom);
+        }
+    }
+}

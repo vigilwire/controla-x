@@ -1,0 +1,58 @@
+diff --git a/bus/protocol.c b/bus/protocol.c
+index 1f48614..7663773 100644
+--- a/bus/protocol.c
++++ b/bus/protocol.c
+@@ -1315,7 +1315,9 @@ static int gip_handle_pkt_status(struct gip_client *client,
+ 		return -EINVAL;
+ 
+ 	if (!(pkt->status & GIP_STATUS_CONNECTED)) {
+-		gip_dbg(client, "%s: disconnected\n", __func__);
++		dev_info(&client->adapter->dev,
++			 "%s: client %u switched off or disconnected itself\n",
++			 __func__, client->id);
+ 		gip_remove_client(client);
+ 		return 0;
+ 	}
+diff --git a/driver/gamepad.c b/driver/gamepad.c
+index fd5e523..8b7a967 100644
+--- a/driver/gamepad.c
++++ b/driver/gamepad.c
+@@ -23,6 +23,10 @@ static bool trigger_rumble;
+ module_param(trigger_rumble, bool, 0644);
+ MODULE_PARM_DESC(trigger_rumble, "Also rumble the triggers, depending on how far they are pressed.");
+ 
++static bool elite_raw_paddles;
++module_param(elite_raw_paddles, bool, 0644);
++MODULE_PARM_DESC(elite_raw_paddles, "Report Elite 2 paddles as separate buttons (firmware > 5.10). Resets the active profile on connect.");
++
+ #define GIP_GP_NAME "Microsoft Xbox Controller"
+ 
+ #define GIP_VENDOR_MICROSOFT 0x045e
+@@ -768,8 +772,11 @@ static int gip_gamepad_probe(struct gip_client *client)
+ 	/*
+ 	 * xpad sends this for all Elite 2 firmware versions,
+ 	 * but it seems to be only necessary for 5.11 paddles.
++	 *
++	 * It also makes the controller (seen on firmware 5.23) fall back to
++	 * profile 1 on every connect, so only send it when asked to.
+ 	*/
+-	if(gamepad->paddle_support == PADDLE_ELITE2_511)
++	if (gamepad->paddle_support == PADDLE_ELITE2_511 && elite_raw_paddles)
+ 	{
+ 		err = gip_gamepad_init_extra_data(gamepad);
+ 		if (err)
+diff --git a/transport/dongle.c b/transport/dongle.c
+index 156dec2..b99d8c1 100644
+--- a/transport/dongle.c
++++ b/transport/dongle.c
+@@ -1241,7 +1241,9 @@ static int xone_dongle_handle_loss(struct xone_dongle *dongle,
+ 	if (!wcid || wcid > XONE_DONGLE_MAX_CLIENTS)
+ 		return 0;
+ 
+-	dev_dbg(dongle->mt.dev, "%s: wcid=%d\n", __func__, wcid);
++	if (xone_dongle_get_assoc_id(dongle, wcid, NULL))
++		dev_info(dongle->mt.dev, "%s: radio link lost, wcid=%d\n",
++			 __func__, wcid);
+ 
+ 	return xone_dongle_handle_disassociation(dongle, wcid, NULL);
+ }

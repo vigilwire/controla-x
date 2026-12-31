@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Controla-X</vendor>
+  <!-- auth_admin, never auth_admin_keep: every save asks for the password. -->
+  <action id="io.github.controla_x.save">
+    <description>Save settings to an Xbox controller</description>
+    <message>Controla-X wants to save settings to your controller</message>
+    <icon_name>input-gaming</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/controla-x/controla-x-save</annotate>
+  </action>
+</policyconfig>

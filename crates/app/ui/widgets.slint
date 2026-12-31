@@ -1,0 +1,319 @@
+// Palette of design/mockup.html and the controls built on it. Every state is
+// also a word, a shape or a brightness step; color only repeats it.
+
+export global Theme {
+    out property <color> bench: #26303a;
+    out property <color> rail: #1c242c;
+    out property <color> raised: #34414e;
+    out property <color> line: #5d6d7c;
+    out property <color> soft: #b4c0cb;
+    out property <color> text: #f3f6f8;
+    out property <color> shell: #dbe1e6;
+    out property <color> ink: #1b2229;
+    out property <color> amber: #ffc44d;
+}
+
+// Where the keyboard focus went, so the window can scroll it into view.
+export global Nav {
+    in-out property <length> y;
+    in-out property <length> height;
+    in-out property <int> moves;
+    // A control has the keyboard focus, or had it when it went away: only
+    // then is the focus moved for the user.
+    in-out property <bool> kept;
+    // The `spot` of the control that takes the focus once it is there.
+    in-out property <string> want;
+    public function ask(spot: string) {
+        if (self.kept) {
+            self.want = spot;
+        }
+    }
+}
+
+// What a screen reader says when it changes, besides what is in the tree.
+export global Speech {
+    // "Copied", for a while after a copy.
+    in-out property <string> copied;
+}
+
+// A slider is being dragged: the window does not switch controllers then.
+export global Hand {
+    in-out property <bool> held;
+}
+
+// Turned off when the desktop asks for less motion.
+export global Motion {
+    in property <bool> calm;
+    // The entrance is for the first time only; later nobody waits for it.
+    in-out property <bool> entered;
+}
+
+export component Label inherits Text {
+    color: Theme.text;
+    font-size: 16px;
+    vertical-alignment: center;
+}
+
+// Anything that can be clicked or reached with Tab and pressed with
+// Return or Space. The children are its face.
+// A small picture of a button, and the letters on it.
+export struct CapData {
+    picture: image,
+    mark: string,
+    ink: color,
+}
+
+export component Btn inherits Rectangle {
+    in property <string> label;
+    // False for items outside the scrolling part.
+    in property <bool> scrolls: true;
+    out property <bool> hovered: touch.has-hover;
+    out property <bool> held: touch.pressed;
+    out property <bool> focused: focus.has-focus;
+    // Its name for `Nav.ask`; empty for none.
+    in property <string> spot;
+    // The focus ring, and how far it stands off.
+    in property <color> ring: Theme.text;
+    in property <length> ring-gap: 0px;
+    in property <length> ring-radius: 9px;
+    callback activate;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => {
+        activate();
+    }
+    forward-focus: focus;
+
+    property <bool> wanted: root.spot != "" && Nav.want == root.spot;
+    changed wanted => {
+        if (self.wanted) {
+            self.take();
+        }
+    }
+    init => {
+        if (self.wanted) {
+            self.take();
+        }
+    }
+    function take() {
+        Nav.want = "";
+        focus.focus();
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.activate();
+        }
+    }
+
+    @children
+
+    focus := FocusScope {
+        // The mouse is handled by the TouchArea.
+        focus-on-click: false;
+        focus-changed-event => {
+            if (self.has-focus && root.scrolls) {
+                Nav.y = self.absolute-position.y;
+                Nav.height = self.height;
+                Nav.moves += 1;
+            }
+        }
+        focus-gained => {
+            Nav.kept = true;
+            Nav.want = "";
+        }
+        focus-lost => {
+            Nav.kept = false;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.activate();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if focus.has-focus: Rectangle {
+        x: -3px - root.ring-gap;
+        y: -3px - root.ring-gap;
+        width: parent.width + 6px + 2 * root.ring-gap;
+        height: parent.height + 6px + 2 * root.ring-gap;
+        border-width: 3px;
+        border-color: root.ring;
+        border-radius: root.ring-radius;
+    }
+}
+
+// A button with one line of text: keys, profile choices, "Back".
+export component TextButton inherits Btn {
+    in property <string> text;
+    in property <bool> pressed;
+    in property <bool> outlined;
+    label: text + (pressed ? ", selected" : "");
+    height: 42px;
+    min-width: max(52px, words.preferred-width + 30px);
+    border-radius: 8px;
+    border-width: 2px;
+    border-color: self.hovered || outlined ? Theme.line : transparent;
+    background: pressed ? Theme.shell : Theme.raised;
+    words := Label {
+        text: root.text;
+        color: root.pressed ? Theme.ink : Theme.text;
+        font-weight: root.pressed ? 700 : 500;
+        horizontal-alignment: center;
+    }
+}
+
+// What every slider can do; its children are what one sees.
+export component Track inherits Rectangle {
+    in property <string> label;
+    in property <int> value;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    callback moved(int);
+    // False for a value that is only shown.
+    in property <bool> enabled: true;
+    out property <bool> held: touch.pressed;
+    changed held => {
+        Hand.held = self.held;
+    }
+    out property <bool> focused: focus.has-focus;
+    in property <length> ring-radius: 9px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: value;
+    accessible-value-minimum: minimum;
+    accessible-value-maximum: maximum;
+    accessible-value-step: 1;
+    accessible-enabled: enabled;
+    accessible-action-increment => {
+        root.ask(root.value + 1);
+    }
+    accessible-action-decrement => {
+        root.ask(root.value - 1);
+    }
+    // A number as text; anything else is ignored.
+    accessible-action-set-value(text) => {
+        if (text.is-float()) {
+            // Not a number and endless both fail this.
+            if (text.to-float() >= root.minimum - 1000000 && text.to-float() <= root.maximum + 1000000) {
+                root.ask(round(text.to-float()));
+            }
+        }
+    }
+    forward-focus: focus;
+
+    out property <float> share: (value - minimum) / max(1, maximum - minimum);
+    in property <length> knob: 18px;
+
+    // Every change goes through here: none while it is only shown, and
+    // never outside minimum..maximum.
+    function ask(value: int) {
+        if (!root.enabled) {
+            return;
+        }
+        root.moved(clamp(value, root.minimum, root.maximum));
+    }
+
+    function move-to(x: length) {
+        root.ask(round(root.minimum + clamp((x - root.knob / 2) / (root.width - root.knob), 0, 1) * (root.maximum - root.minimum)));
+    }
+
+    @children
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.move-to(self.mouse-x);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.move-to(self.mouse-x);
+            }
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-changed-event => {
+            if (self.has-focus) {
+                Nav.y = self.absolute-position.y;
+                Nav.height = self.height;
+                Nav.moves += 1;
+            }
+        }
+        focus-gained => {
+            Nav.kept = true;
+            Nav.want = "";
+        }
+        focus-lost => {
+            Nav.kept = false;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
+                root.ask(root.value - 1);
+            } else if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
+                root.ask(root.value + 1);
+            } else if (event.text == Key.PageDown) {
+                root.ask(root.value - 10);
+            } else if (event.text == Key.PageUp) {
+                root.ask(root.value + 10);
+            } else if (event.text == Key.Home) {
+                root.ask(root.minimum);
+            } else if (event.text == Key.End) {
+                root.ask(root.maximum);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+    }
+
+    if focus.has-focus: Rectangle {
+        x: -5px;
+        y: -3px;
+        width: parent.width + 10px;
+        height: parent.height + 6px;
+        border-width: 3px;
+        border-color: Theme.text;
+        border-radius: root.ring-radius;
+    }
+}
+
+// A line with a knob.
+export component Slider inherits Track {
+    height: 26px;
+
+    Rectangle {
+        y: 10px;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.line;
+    }
+
+    Rectangle {
+        x: 0;
+        y: 10px;
+        height: 6px;
+        width: root.knob / 2 + root.share * (root.width - root.knob);
+        border-radius: 3px;
+        background: Theme.amber;
+    }
+
+    Rectangle {
+        x: root.share * (root.width - root.knob);
+        y: (root.height - self.height) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: self.width / 2;
+        background: Theme.amber;
+        border-width: root.focused ? 3px : 0px;
+        border-color: Theme.text;
+    }
+}

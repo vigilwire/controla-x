@@ -1,0 +1,218 @@
+diff --git a/hid-xpadneo/src/xpadneo/core.c b/hid-xpadneo/src/xpadneo/core.c
+index 54720a4..049986d 100644
+--- a/hid-xpadneo/src/xpadneo/core.c
++++ b/hid-xpadneo/src/xpadneo/core.c
+@@ -13,8 +13,10 @@
+ #include <linux/hid.h>
+ #include <linux/idr.h>
+ #include <linux/input.h>
++#include <linux/jiffies.h>
+ #include <linux/module.h>
+ 
++#include "power.h"
+ #include "xpadneo.h"
+ 
+ /* always include last */
+@@ -96,10 +98,28 @@ static void core_release_device_id(struct xpadneo_devdata *xdata)
+ 	}
+ }
+ 
++static void core_log_gone(struct hid_device *hdev, struct xpadneo_devdata *xdata)
++{
++	/* last before now, so a report in between can't make it negative */
++	unsigned long last = READ_ONCE(xdata->last_report);
++	unsigned long now = jiffies;
++	u8 flags = READ_ONCE(xdata->battery.flags);
++	char ago[24] = "none";
++
++	if (last)
++		scnprintf(ago, sizeof(ago), "%u ms ago", jiffies_to_msecs(now - last));
++
++	hid_info(hdev, "controller gone: %s, after %lu s, last report %s, battery %s\n",
++		 xpadneo_power_gone_reason(xdata->battery.psy, flags),
++		 (now - xdata->connected_at) / HZ, ago,
++		 xpadneo_power_level_text(READ_ONCE(xdata->battery.online_flags)));
++}
++
+ static void core_remove(struct hid_device *hdev)
+ {
+ 	struct xpadneo_devdata *xdata = hid_get_drvdata(hdev);
+ 
++	core_log_gone(hdev, xdata);
+ 	hid_hw_close(hdev);
+ 
+ 	if (hdev->version != xdata->original_version) {
+@@ -302,6 +322,7 @@ static int core_probe(struct hid_device *hdev, const struct hid_device_id *id)
+ 
+ 	xpadneo_mouse_init_timer(xdata);
+ 
++	xdata->connected_at = jiffies;
+ 	hid_info(hdev, "%s connected\n", xdata->battery.name);
+ 
+ 	return 0;
+diff --git a/hid-xpadneo/src/xpadneo/events.c b/hid-xpadneo/src/xpadneo/events.c
+index a2307c2..e7e11a0 100644
+--- a/hid-xpadneo/src/xpadneo/events.c
++++ b/hid-xpadneo/src/xpadneo/events.c
+@@ -365,6 +365,9 @@ int xpadneo_events_raw_event(struct hid_device *hdev, struct hid_report *report,
+ {
+ 	struct xpadneo_devdata *xdata = hid_get_drvdata(hdev);
+ 
++	/* any report counts, also the duplicates filtered below */
++	WRITE_ONCE(xdata->last_report, jiffies);
++
+ 	/* the controller spams reports multiple times */
+ 	if (likely(report->id == 0x01)) {
+ 		int size = min_t(int, reportsize, XPADNEO_REPORT_0x01_LENGTH);
+diff --git a/hid-xpadneo/src/xpadneo/power.c b/hid-xpadneo/src/xpadneo/power.c
+index af3fd49..b14d873 100644
+--- a/hid-xpadneo/src/xpadneo/power.c
++++ b/hid-xpadneo/src/xpadneo/power.c
+@@ -9,6 +9,7 @@
+ 
+ #include <linux/power_supply.h>
+ 
++#include "power.h"
+ #include "xpadneo.h"
+ 
+ static enum power_supply_property xpadneo_battery_props[] = {
+@@ -20,17 +21,6 @@ static enum power_supply_property xpadneo_battery_props[] = {
+ 	POWER_SUPPLY_PROP_STATUS,
+ };
+ 
+-#define XPADNEO_PSY_ONLINE(data)     ((data&0x80) > 0)
+-#define XPADNEO_PSY_MODE(data)       ((data&0x0C)>>2)
+-
+-#define XPADNEO_POWER_USB(data)      (XPADNEO_PSY_MODE(data) == 0)
+-#define XPADNEO_POWER_BATTERY(data)  (XPADNEO_PSY_MODE(data) == 1)
+-#define XPADNEO_POWER_PNC(data)      (XPADNEO_PSY_MODE(data) == 2)
+-
+-#define XPADNEO_BATTERY_ONLINE(data)         ((data&0x0C) > 0)
+-#define XPADNEO_BATTERY_CHARGING(data)       ((data&0x10) > 0)
+-#define XPADNEO_BATTERY_CAPACITY_LEVEL(data) (data&0x03)
+-
+ static int get_psy_property(struct power_supply *psy,
+ 			    enum power_supply_property property, union power_supply_propval *val)
+ {
+@@ -46,17 +36,13 @@ static int get_psy_property(struct power_supply *psy,
+ 
+ 	u8 flags = xdata->battery.flags;
+ 
+-	/*
+-	 * Clamp to the known power_supply range until higher-capacity states are modeled
+-	 * explicitly.
+-	 */
+-	u8 level = min(3, XPADNEO_BATTERY_CAPACITY_LEVEL(flags));
++	int level = xpadneo_power_level(flags);
+ 	bool online = XPADNEO_PSY_ONLINE(flags);
+ 	bool charging = XPADNEO_BATTERY_CHARGING(flags);
+ 
+ 	switch (property) {
+ 	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
+-		if (online && XPADNEO_BATTERY_ONLINE(flags))
++		if (level >= 0)
+ 			val->intval = capacity_level_map[level];
+ 		else
+ 			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN;
+@@ -143,6 +129,9 @@ void xpadneo_power_update(struct xpadneo_devdata *xdata, u8 value)
+ {
+ 	int old_value = xdata->battery.flags;
+ 
++	if (XPADNEO_PSY_ONLINE(value))
++		WRITE_ONCE(xdata->battery.online_flags, value);
++
+ 	if (!xdata->battery.initialized && XPADNEO_PSY_ONLINE(value)) {
+ 		xdata->battery.initialized = true;
+ 		setup_psy(xdata->hdev);
+diff --git a/hid-xpadneo/src/xpadneo/power.h b/hid-xpadneo/src/xpadneo/power.h
+new file mode 100644
+index 0000000..1f94893
+--- /dev/null
++++ b/hid-xpadneo/src/xpadneo/power.h
+@@ -0,0 +1,67 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++/*
++ * xpadneo power flags, shared by the battery and the removal log
++ *
++ * Pure functions, so they can be tested in userspace as well.
++ */
++
++#ifndef XPADNEO_POWER_H
++#define XPADNEO_POWER_H
++
++#ifdef __KERNEL__
++#include <linux/kernel.h>
++#include <linux/types.h>
++#else
++#include <stdbool.h>
++#include <stdint.h>
++typedef uint8_t u8;
++#define min(a, b) ((a) < (b) ? (a) : (b))
++#endif
++
++#define XPADNEO_PSY_ONLINE(data)     ((data&0x80) > 0)
++#define XPADNEO_PSY_MODE(data)       ((data&0x0C)>>2)
++
++#define XPADNEO_POWER_USB(data)      (XPADNEO_PSY_MODE(data) == 0)
++#define XPADNEO_POWER_BATTERY(data)  (XPADNEO_PSY_MODE(data) == 1)
++#define XPADNEO_POWER_PNC(data)      (XPADNEO_PSY_MODE(data) == 2)
++
++#define XPADNEO_BATTERY_ONLINE(data)         ((data&0x0C) > 0)
++#define XPADNEO_BATTERY_CHARGING(data)       ((data&0x10) > 0)
++#define XPADNEO_BATTERY_CAPACITY_LEVEL(data) (data&0x03)
++
++/* capacity level 0 (low) to 3 (full), or -1 if it is not known */
++static inline int xpadneo_power_level(u8 flags)
++{
++	if (!XPADNEO_PSY_ONLINE(flags) || !XPADNEO_BATTERY_ONLINE(flags))
++		return -1;
++
++	/*
++	 * Clamp to the known power_supply range until higher-capacity states are modeled
++	 * explicitly.
++	 */
++	return min(3, XPADNEO_BATTERY_CAPACITY_LEVEL(flags));
++}
++
++static inline const char *xpadneo_power_level_text(u8 flags)
++{
++	static const char *const names[] = { "low", "normal", "high", "full" };
++	int level = xpadneo_power_level(flags);
++
++	return level < 0 ? "unknown" : names[level];
++}
++
++/*
++ * Why the controller went: the last power report said it was going offline
++ * (see "shutting down"), or nothing said so. flags_known is false while no
++ * power report was taken, then the flags are only the zeroed default.
++ */
++static inline const char *xpadneo_power_gone_reason(bool flags_known, u8 flags)
++{
++	if (flags_known && !XPADNEO_PSY_ONLINE(flags))
++		return "switched off itself";
++
++	return "connection ended without a goodbye";
++}
++
++#endif
+diff --git a/hid-xpadneo/src/xpadneo/xpadneo.h b/hid-xpadneo/src/xpadneo/xpadneo.h
+index 8143ea9..64155c3 100644
+--- a/hid-xpadneo/src/xpadneo/xpadneo.h
++++ b/hid-xpadneo/src/xpadneo/xpadneo.h
+@@ -190,8 +190,14 @@ struct xpadneo_devdata {
+ 		char *name_pnc;
+ 		u8 report_id;
+ 		u8 flags;
++		/* the last flags before it went offline, for the removal log */
++		u8 online_flags;
+ 	} battery;
+ 
++	/* removal log, in jiffies: probe finished, last input report (0 = none yet) */
++	unsigned long connected_at;
++	unsigned long last_report;
++
+ 	/* duplicate report buffers */
+ 	u8 input_report_0x01[XPADNEO_REPORT_0x01_LENGTH];
+ 

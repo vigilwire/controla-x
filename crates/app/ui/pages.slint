@@ -1,0 +1,1030 @@
+// The pages below the picture and the health page.
+import { CapData, Theme, Nav, Label, Btn, TextButton, Slider, Speech } from "widgets.slint";
+
+export struct KeyData {
+    id: string,
+    text: string,
+    pressed: bool,
+    cap: CapData,
+}
+
+export struct SliderData {
+    label: string,
+    value: int,
+    minimum: int,
+    maximum: int,
+    // Those of one group stand in one box.
+    group: int,
+}
+
+export struct StickData {
+    // From -1 to 1, up is negative.
+    x: float,
+    y: float,
+    text: string,
+}
+
+// The stick test: the live dot, -1 to 1 from the middle, pulled into the ring.
+export struct SpotData {
+    x: float,
+    y: float,
+}
+
+// A piece of the trail of the last second, on a square from -100 to 100.
+export struct TrailPart {
+    commands: string,
+    alpha: float,
+}
+
+// The numbers of one stick. `ring` is the edge where it is done; `tone` of
+// the verdict: 0 not yet known, 1 good, 2 a fault. While calibrating `rest`
+// and `reach` count what is done. `word` says that it has a correction;
+// `zone` is its still zone, of the ring; `slider` shows "Ignore small moves"
+// at `value`; `ready`: calibrated, shown `after` or before; `as-is`: "It goes
+// no further" can take it.
+export struct MeterData {
+    ring: string,
+    rest: string,
+    reach: string,
+    verdict: string,
+    tone: int,
+    word: string,
+    zone: float,
+    slider: bool,
+    value: int,
+    ready: bool,
+    after: bool,
+    as-is: bool,
+}
+
+export struct SwatchData {
+    word: string,
+    color: color,
+}
+
+export struct RowData {
+    word: string,
+    reason: string,
+    before: string,
+    fix: string,
+    after: string,
+    // The fix is a command: it gets a Copy button.
+    command: bool,
+}
+
+// The first screen, while no controller is listed and the driver needs
+// something. `setup` is "install", "repair", "restart" or "" for none.
+export struct FirstData {
+    setup: string,
+    title: string,
+    text: string,
+    before: string,
+    command: string,
+    after: string,
+}
+
+// Stored stick points: paths on a 255 by 255 square.
+export struct CurveData {
+    label: string,
+    line: string,
+    marks: string,
+}
+
+// A page of the controller, and its place in the list of all pages.
+export struct ModeData {
+    name: string,
+    id: int,
+}
+
+export enum Page {
+    // A real controller without profiles to show: a sentence why.
+    stored,
+    // What a real controller has stored; nothing on these can be changed.
+    view-buttons,
+    view-sticks,
+    view-triggers,
+    view-light,
+    remap,
+    // A trigger, a fixed button or Share: a sentence only.
+    trigger,
+    fixed,
+    sticks,
+    // The stick test alone: a controller without stick curves.
+    meter,
+    triggers,
+    light,
+    test,
+}
+
+component Heading inherits Label {
+    font-size: 22px;
+    font-weight: 600;
+    wrap: word-wrap;
+    horizontal-alignment: left;
+}
+
+// No max-width: the layout would reserve one line for a text that needs two.
+component Note inherits Label {
+    color: Theme.soft;
+    wrap: word-wrap;
+    horizontal-alignment: left;
+}
+
+// Buttons side by side, going on to the next row when the line is full.
+component Keys inherits FlexboxLayout {
+    spacing: 8px;
+    flex-wrap: wrap;
+}
+
+component SliderRow inherits HorizontalLayout {
+    in property <SliderData> data;
+    callback moved <=> slider.moved;
+    spacing: 16px;
+    Label {
+        width: 150px;
+        text: data.label;
+        wrap: word-wrap;
+    }
+
+    slider := Slider {
+        horizontal-stretch: 1;
+        label: data.label;
+        value: data.value;
+        minimum: data.minimum;
+        maximum: data.maximum;
+    }
+
+    Label {
+        width: 52px;
+        text: data.value + "%";
+        horizontal-alignment: right;
+    }
+}
+
+// Light colors, each with its name.
+component Swatches inherits Keys {
+    in property <[SwatchData]> swatches;
+    in property <int> color;
+    callback pick(int);
+    spacing: 12px;
+    for swatch[i] in root.swatches: Btn {
+        label: swatch.word + (i == root.color ? ", selected" : "");
+        min-width: 66px;
+        height: 76px;
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: i == root.color ? Theme.text : transparent;
+        activate => {
+            root.pick(i);
+        }
+
+        VerticalLayout {
+            padding: 6px;
+            spacing: 6px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 19px;
+                    background: swatch.color;
+                }
+            }
+
+            Label {
+                text: swatch.word;
+                color: i == root.color ? Theme.text : Theme.soft;
+                font-weight: i == root.color ? 700 : 500;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+export component Editor inherits VerticalLayout {
+    in property <Page> page;
+    in property <string> heading;
+    in property <[KeyData]> keys;
+    in property <[SliderData]> sliders;
+    in property <[SwatchData]> swatches;
+    // Only an Elite has profile lights.
+    in property <bool> elite;
+    in property <int> color;
+    // The response curve on a 220 by 220 square.
+    in property <string> curve;
+    in property <bool> narrow;
+    // Why the controller cannot be tested; empty while it can.
+    in property <string> test-note;
+    in property <[string]> pressed-names;
+    in property <[string]> stick-lines;
+    in property <bool> can-rumble;
+    in property <string> rumble-note;
+    // Real controllers: sentences, stick graphs and a light color.
+    in property <[string]> real-lines;
+    in property <[CurveData]> graphs;
+    in property <bool> has-free-color;
+    in property <color> free-color;
+    in property <bool> can-read-again;
+    in property <string> backup-note;
+    // One line for each backup while the list is open.
+    in property <[string]> backups;
+    in property <string> view-note;
+    in property <string> use-hint;
+    in property <string> pc-line;
+    in property <string> test-hint;
+    in property <bool> can-reset;
+    callback reset;
+    in property <bool> can-change;
+    callback read-again;
+    callback back-up;
+    callback list-backups;
+    callback restore(int);
+    property <bool> viewing: page == Page.view-buttons || page == Page.view-sticks
+        || page == Page.view-triggers || page == Page.view-light;
+    callback rumble(int);
+    callback pick-key(string);
+    callback slide(int, int);
+    callback pick-color(int);
+    callback open-triggers;
+    alignment: start;
+    spacing: 8px;
+
+    if page == Page.stored || root.viewing: VerticalLayout {
+        spacing: 8px;
+        Heading {
+            text: root.heading;
+        }
+
+        if root.viewing && root.use-hint != "": Note {
+            text: root.use-hint;
+            color: Theme.text;
+        }
+
+        if root.viewing && root.pc-line != "": Note {
+            text: root.pc-line;
+        }
+
+        for line in root.real-lines: VerticalLayout {
+            spacing: 8px;
+            Note {
+                text: line;
+                color: Theme.text;
+            }
+
+            // The color follows its hex value.
+            if root.page == Page.view-light && root.has-free-color: HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 64px;
+                    height: 38px;
+                    border-radius: 8px;
+                    border-width: 2px;
+                    border-color: Theme.text;
+                    background: root.free-color;
+                }
+            }
+        }
+
+        if root.page == Page.view-sticks: Keys {
+            spacing: 20px;
+            for graph in root.graphs: VerticalLayout {
+                spacing: 4px;
+                Label {
+                    text: graph.label;
+                }
+
+                Rectangle {
+                    width: 180px;
+                    height: 180px;
+                    background: Theme.rail;
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-x: -10;
+                        viewbox-y: -10;
+                        viewbox-width: 275;
+                        viewbox-height: 275;
+                        commands: graph.line;
+                        stroke: Theme.amber;
+                        stroke-width: 3px;
+                    }
+
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-x: -10;
+                        viewbox-y: -10;
+                        viewbox-width: 275;
+                        viewbox-height: 275;
+                        commands: graph.marks;
+                        fill: Theme.text;
+                    }
+                }
+            }
+        }
+
+        if root.page == Page.view-light && root.can-change && root.elite: Swatches {
+            swatches: root.swatches;
+            color: root.color;
+            pick(i) => {
+                root.pick-color(i);
+            }
+        }
+
+        if (root.page == Page.view-light || root.page == Page.view-triggers) && root.can-change: VerticalLayout {
+            padding-top: 6px;
+            spacing: 12px;
+            for data[i] in root.sliders: VerticalLayout {
+                spacing: 12px;
+                if data.label == "Left grip" || data.label == "Left trigger": VerticalLayout {
+                    padding-top: 10px;
+                    spacing: 2px;
+                    Heading {
+                        text: data.label == "Left grip" ? "Vibration in the grips" : "Vibration in the triggers";
+                    }
+
+                    Note {
+                        text: data.label == "Left grip" && !root.elite ? "Used by games on this PC." : data.label == "Left grip" ? "Used by games on Linux, on an Xbox and in Windows." : "Used only on an Xbox and in Windows. You won't feel these on Linux.";
+                    }
+                }
+
+                SliderRow {
+                    data: data;
+                    moved(value) => {
+                        root.slide(i, value);
+                    }
+                }
+            }
+        }
+
+        if root.viewing && root.view-note != "": Note {
+            text: root.view-note;
+        }
+
+        if root.page == Page.view-buttons && root.keys.length > 0: Keys {
+            padding-top: 6px;
+            padding-bottom: 10px;
+            for key in root.keys: TextButton {
+                text: key.text;
+                pressed: key.pressed;
+                activate => {
+                    root.pick-key(key.id);
+                }
+            }
+        }
+
+        if root.can-reset: Keys {
+            padding-top: 6px;
+            TextButton {
+                text: "Reset to normal";
+                outlined: true;
+                activate => {
+                    root.reset();
+                }
+            }
+        }
+
+        if root.can-read-again: Keys {
+            padding-top: 6px;
+            TextButton {
+                text: "Read again";
+                outlined: true;
+                activate => {
+                    root.read-again();
+                }
+            }
+
+            if root.viewing: TextButton {
+                text: "Back up to file";
+                outlined: true;
+                activate => {
+                    root.back-up();
+                }
+            }
+
+            if root.viewing: TextButton {
+                text: root.backups.length > 0 ? "Close the list" : "Restore a backup";
+                outlined: true;
+                spot: "restore";
+                accessible-expandable: true;
+                accessible-expanded: root.backups.length > 0;
+                accessible-action-expand => {
+                    if (root.backups.length == 0) {
+                        root.list-backups();
+                    }
+                }
+                activate => {
+                    root.list-backups();
+                }
+            }
+        }
+
+        if root.viewing && root.backups.length > 0: VerticalLayout {
+            spacing: 8px;
+            Note {
+                text: "Choose a backup. It replaces your unsaved changes; the controller changes only when you save.";
+                color: Theme.text;
+            }
+
+            for backup[i] in root.backups: HorizontalLayout {
+                alignment: start;
+                TextButton {
+                    text: backup;
+                    activate => {
+                        root.restore(i);
+                    }
+                }
+            }
+        }
+
+        if root.viewing && root.backup-note != "": Note {
+            text: root.backup-note;
+            color: Theme.text;
+        }
+    }
+
+    if page == Page.remap || page == Page.trigger || page == Page.fixed: VerticalLayout {
+        spacing: 8px;
+        Heading {
+            text: root.heading;
+        }
+
+        Note {
+            text: root.page == Page.remap ? "Choose what it sends in games."
+                : root.page == Page.trigger ? "Triggers can't send another button. You can change how far they travel."
+                : root.heading == "Share" ? "Changing this button comes later."
+                : "The controller always sends this button as itself.";
+        }
+
+        if root.page == Page.trigger: HorizontalLayout {
+            padding-top: 6px;
+            alignment: start;
+            TextButton {
+                text: "Adjust triggers";
+                activate => {
+                    root.open-triggers();
+                }
+            }
+        }
+
+        if root.page == Page.remap: Keys {
+            padding-top: 6px;
+            for key in root.keys: TextButton {
+                text: key.text;
+                pressed: key.pressed;
+                activate => {
+                    root.pick-key(key.id);
+                }
+            }
+        }
+    }
+
+    if page == Page.sticks: GridLayout {
+        spacing-horizontal: 36px;
+        spacing-vertical: 16px;
+        Rectangle {
+            row: 0;
+            col: 0;
+            width: 260px;
+            height: 260px;
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: -6;
+                viewbox-y: -6;
+                viewbox-width: 232;
+                viewbox-height: 232;
+                commands: "M0 0H220V220H0Z";
+                fill: Theme.rail;
+            }
+
+            // The standard feel, dashed.
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: -6;
+                viewbox-y: -6;
+                viewbox-width: 232;
+                viewbox-height: 232;
+                commands: "M0 220l10-10M20 200l10-10M40 180l10-10M60 160l10-10M80 140l10-10M100 120l10-10M120 100l10-10M140 80l10-10M160 60l10-10M180 40l10-10M200 20l10-10";
+                stroke: Theme.line;
+                stroke-width: 1.5px;
+            }
+
+            Path {
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: -6;
+                viewbox-y: -6;
+                viewbox-width: 232;
+                viewbox-height: 232;
+                commands: root.curve;
+                stroke: Theme.amber;
+                stroke-width: 4px;
+            }
+        }
+
+        VerticalLayout {
+            row: root.narrow ? 1 : 0;
+            col: root.narrow ? 0 : 1;
+            // Narrow, the whole width, not only the curve's.
+            colspan: root.narrow ? 2 : 1;
+            alignment: start;
+            spacing: 12px;
+            horizontal-stretch: 1;
+            Heading {
+                text: "Stick response";
+            }
+
+            Note {
+                text: "The dashed line is the standard feel.";
+            }
+
+            Keys {
+                for key[i] in root.keys: TextButton {
+                    text: key.text;
+                    pressed: key.pressed;
+                    activate => {
+                        root.pick-key(key.id);
+                    }
+                }
+            }
+
+            for data[i] in root.sliders: SliderRow {
+                data: data;
+                moved(value) => {
+                    root.slide(i, value);
+                }
+            }
+        }
+    }
+
+    if page == Page.triggers: VerticalLayout {
+        spacing: 12px;
+        Heading {
+            text: "Trigger travel";
+        }
+
+        Note {
+            text: "A shorter travel reaches full power sooner. Good for shooting, less precise for driving.";
+        }
+
+        for data[i] in root.sliders: SliderRow {
+            data: data;
+            moved(value) => {
+                root.slide(i, value);
+            }
+        }
+    }
+
+    if page == Page.light: VerticalLayout {
+        spacing: 12px;
+        Heading {
+            text: root.elite ? "Light and vibration" : "Vibration";
+        }
+
+        if root.elite: Note {
+            text: "The light shows which profile is active.";
+        }
+
+        if root.elite: Swatches {
+            swatches: root.swatches;
+            color: root.color;
+            pick(i) => {
+                root.pick-color(i);
+            }
+        }
+
+        for data[i] in root.sliders: SliderRow {
+            data: data;
+            moved(value) => {
+                root.slide(i, value);
+            }
+        }
+    }
+
+    if page == Page.test: VerticalLayout {
+        spacing: 8px;
+        Heading {
+            text: "Test your controller";
+        }
+
+        Note {
+            text: "Press anything. The part lights up on the picture and its name appears here.";
+        }
+
+        if root.use-hint != "": Note {
+            text: root.use-hint;
+            color: Theme.text;
+        }
+
+        if root.test-note != "": Note {
+            // Keeps the two hyphens of "--demo" apart.
+            letter-spacing: 0.5px;
+            text: root.test-note;
+            font-weight: 600;
+            color: Theme.text;
+        }
+
+        if root.test-note == "": VerticalLayout {
+            spacing: 8px;
+            Keys {
+                for name in root.pressed-names: Rectangle {
+                    height: 36px;
+                    min-width: max(52px, key.preferred-width + 30px);
+                    border-radius: 8px;
+                    background: Theme.shell;
+                    key := Label {
+                        text: name;
+                        color: Theme.ink;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                }
+                if root.pressed-names.length == 0: Rectangle {
+                    height: 36px;
+                    min-width: none.preferred-width + 30px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    none := Label {
+                        text: "Nothing pressed";
+                        color: Theme.soft;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            for line in root.stick-lines: Note {
+                text: line;
+                color: Theme.text;
+            }
+
+            if root.test-hint != "": Note {
+                text: root.test-hint;
+            }
+
+            if root.can-rumble: HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Label {
+                    text: "Vibration";
+                }
+
+                for name[i] in ["Left grip", "Right grip"]: TextButton {
+                    text: name;
+                    outlined: true;
+                    activate => {
+                        root.rumble(i);
+                    }
+                }
+            }
+
+            if root.can-rumble && root.rumble-note != "": Note {
+                text: root.rumble-note;
+            }
+        }
+    }
+}
+
+// FAIL is a solid light tag, WARN a solid grey one, OK and SKIP are outlines.
+component Tag inherits Rectangle {
+    in property <string> word;
+    property <bool> solid: word == "FAIL" || word == "WARN";
+    width: 56px;
+    height: 24px;
+    border-radius: 4px;
+    background: word == "FAIL" ? Theme.text : word == "WARN" ? Theme.soft : transparent;
+    border-width: solid ? 0px : 1px;
+    border-color: word == "OK" ? Theme.text : Theme.line;
+
+    Label {
+        text: root.word;
+        color: root.solid ? Theme.ink : root.word == "OK" ? Theme.text : Theme.soft;
+        font-weight: 700;
+        font-size: 14px;
+        horizontal-alignment: center;
+    }
+}
+
+// Looks like a TextButton, and says "Copied" for 2 s after `copy`. The
+// screen reader hears that from `Speech`; the name stays.
+component CopyButton inherits Btn {
+    in property <string> text;
+    in property <bool> small;
+    property <bool> copied;
+    callback copy;
+    label: text;
+    height: small ? 30px : 42px;
+    // Wide enough for both words, so nothing moves.
+    min-width: max(52px, max(sizer.preferred-width, done.preferred-width) + (small ? 24px : 30px));
+    border-radius: small ? 6px : 8px;
+    border-width: 2px;
+    border-color: Theme.line;
+    background: Theme.raised;
+    activate => {
+        root.copy();
+        copied = true;
+        Speech.copied = "Copied";
+    }
+
+    words := Label {
+        text: root.copied ? "Copied" : root.text;
+        font-size: root.small ? 14px : 16px;
+        horizontal-alignment: center;
+    }
+
+    sizer := Label {
+        visible: false;
+        text: root.text;
+        font-size: words.font-size;
+    }
+
+    done := Label {
+        visible: false;
+        text: "Copied";
+        font-size: words.font-size;
+    }
+
+    Timer {
+        interval: 2s;
+        running: root.copied;
+        triggered => {
+            root.copied = false;
+        }
+    }
+}
+
+// A dot before each of the three points.
+component Point inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 10px;
+    VerticalLayout {
+        padding-top: 9px;
+        alignment: start;
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
+            background: Theme.amber;
+        }
+    }
+
+    Label {
+        horizontal-stretch: 1;
+        text: root.text;
+        wrap: word-wrap;
+        horizontal-alignment: left;
+    }
+}
+
+// Quieter than the others: no box until hovered.
+component QuietButton inherits TextButton {
+    background: self.hovered ? Theme.raised : transparent;
+    border-color: self.hovered ? Theme.line : transparent;
+}
+
+// What to do when the driver is missing, not built or waits for a restart.
+// It shows the whole command before anything happens.
+export component FirstScreen inherits VerticalLayout {
+    in property <FirstData> first;
+    in property <bool> can-open-terminal;
+    in property <string> terminal-note;
+    callback open-terminal;
+    callback look-around;
+    callback details;
+    // While it is shown the health check runs again now and then.
+    callback recheck;
+    alignment: start;
+    spacing: 14px;
+
+    property <bool> install: first.setup == "install";
+    property <bool> restart: first.setup == "restart";
+
+    Heading {
+        text: root.first.title;
+    }
+
+    Label {
+        text: root.first.text;
+        wrap: word-wrap;
+        horizontal-alignment: left;
+    }
+
+    if root.install: VerticalLayout {
+        spacing: 6px;
+        Point {
+            text: "Open source: xone and xpadneo, with our changes";
+        }
+
+        Point {
+            text: "Installed by your system's package manager";
+        }
+
+        Point {
+            text: "You can remove it at any time";
+        }
+    }
+
+    // Always the whole command, before anything happens. The copy button is
+    // in this scope, next to the text it copies.
+    if !root.restart: VerticalLayout {
+        spacing: 14px;
+        if root.first.before != "": Note {
+            text: root.first.before;
+        }
+
+        Rectangle {
+            background: Theme.rail;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 14px;
+                command := TextInput {
+                    text: root.first.command;
+                    read-only: true;
+                    single-line: false;
+                    wrap: word-wrap;
+                    color: Theme.text;
+                    font-size: 16px;
+                    // Barlow joins "--" into one long dash without it.
+                    letter-spacing: 0.8px;
+                    selection-background-color: Theme.text;
+                    selection-foreground-color: Theme.ink;
+                    accessible-label: "Command";
+                    // The keyboard is here: Escape gives the focus on.
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            Nav.kept = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        Keys {
+            CopyButton {
+                text: "Copy command";
+                copy => {
+                    command.select-all();
+                    command.copy();
+                    command.clear-selection();
+                }
+            }
+
+            if root.can-open-terminal: TextButton {
+                text: "Open in terminal";
+                outlined: true;
+                activate => {
+                    root.open-terminal();
+                }
+            }
+        }
+
+        if root.terminal-note != "": Note {
+            text: root.terminal-note;
+        }
+
+        if root.first.after != "": Note {
+            text: root.first.after;
+        }
+    }
+
+    Keys {
+        if root.install || root.restart: QuietButton {
+            text: "Look around first, without a driver";
+            activate => {
+                root.look-around();
+            }
+        }
+
+        QuietButton {
+            text: "Details";
+            activate => {
+                root.details();
+            }
+        }
+    }
+
+    Timer {
+        interval: 3s;
+        triggered => {
+            root.recheck();
+        }
+    }
+}
+
+export component HealthPage inherits VerticalLayout {
+    in property <[RowData]> checks;
+    in property <bool> checking;
+    callback check-again;
+    callback back;
+    alignment: start;
+    spacing: 14px;
+
+    Heading {
+        text: "Health";
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: 10px;
+        TextButton {
+            text: "Back";
+            outlined: true;
+            spot: "health-back";
+            activate => {
+                root.back();
+            }
+        }
+
+        TextButton {
+            text: root.checking ? "Checking..." : "Check again";
+            outlined: true;
+            activate => {
+                root.check-again();
+            }
+        }
+    }
+
+    for check in root.checks: HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            Tag {
+                word: check.word;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            Label {
+                text: check.reason;
+                wrap: word-wrap;
+                min-height: 24px;
+                horizontal-alignment: left;
+            }
+
+            // Notes stay outside the fix, so copying gives only the command.
+            if check.before != "": Label {
+                text: check.before;
+                wrap: word-wrap;
+                horizontal-alignment: left;
+            }
+
+            // The label stays outside, so copying gives only the command.
+            if check.fix != "": HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: start;
+                    Text {
+                        text: "Fix:";
+                        color: Theme.soft;
+                        font-size: 15px;
+                    }
+                }
+
+                fix := TextInput {
+                    horizontal-stretch: 1;
+                    text: check.fix;
+                    read-only: true;
+                    single-line: false;
+                    wrap: word-wrap;
+                    color: Theme.soft;
+                    font-size: 15px;
+                    letter-spacing: check.command ? 0.8px : 0px;
+                    selection-background-color: Theme.text;
+                    selection-foreground-color: Theme.ink;
+                    accessible-label: check.command ? "Command" : "Fix";
+                    // The keyboard is here: Escape gives the focus on.
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            Nav.kept = true;
+                        }
+                    }
+                }
+
+                if check.command: VerticalLayout {
+                    alignment: start;
+                    CopyButton {
+                        text: "Copy";
+                        small: true;
+                        copy => {
+                            fix.select-all();
+                            fix.copy();
+                            fix.clear-selection();
+                        }
+                    }
+                }
+            }
+
+            if check.after != "": Label {
+                text: check.after;
+                wrap: word-wrap;
+                horizontal-alignment: left;
+            }
+        }
+    }
+}

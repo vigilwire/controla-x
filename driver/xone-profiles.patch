@@ -1,0 +1,329 @@
+diff --git a/bus/bus.c b/bus/bus.c
+index 94f66b7..10e6af1 100644
+--- a/bus/bus.c
++++ b/bus/bus.c
+@@ -74,7 +74,94 @@ static struct attribute *gip_client_attrs[] = {
+ 	&dev_attr_hardware_version.attr,
+ 	NULL,
+ };
+-ATTRIBUTE_GROUPS(gip_client);
++
++static const struct attribute_group gip_client_group = {
++	.attrs = gip_client_attrs,
++};
++
++/*
++ * profiles/page_20 to page_2b: one stored profile page of an Elite Series 2
++ * as hex: flags, page, length, data. Reading one asks the controller for it.
++ */
++static ssize_t gip_profile_page_show(struct device *dev,
++				     struct device_attribute *attr, char *buf)
++{
++	struct dev_ext_attribute *ext =
++		container_of(attr, struct dev_ext_attribute, attr);
++	struct gip_profile_reply reply;
++	int err;
++
++	err = gip_read_profile_page(to_gip_client(dev),
++				    (unsigned long)ext->var, &reply);
++	if (err)
++		return err;
++
++	return sysfs_emit(buf, "%*phN\n",
++			  (int)offsetof(struct gip_profile_reply, data) +
++			  reply.length, &reply);
++}
++
++#define GIP_PROFILE_PAGE(_page)						\
++	static struct dev_ext_attribute gip_profile_page_##_page = {	\
++		.attr = __ATTR(page_##_page, 0444,			\
++			       gip_profile_page_show, NULL),		\
++		.var = (void *)0x##_page##UL,				\
++	}
++
++GIP_PROFILE_PAGE(20);
++GIP_PROFILE_PAGE(21);
++GIP_PROFILE_PAGE(22);
++GIP_PROFILE_PAGE(23);
++GIP_PROFILE_PAGE(24);
++GIP_PROFILE_PAGE(25);
++GIP_PROFILE_PAGE(26);
++GIP_PROFILE_PAGE(27);
++GIP_PROFILE_PAGE(28);
++GIP_PROFILE_PAGE(29);
++GIP_PROFILE_PAGE(2a);
++GIP_PROFILE_PAGE(2b);
++
++static struct attribute *gip_profile_attrs[] = {
++	&gip_profile_page_20.attr.attr,
++	&gip_profile_page_21.attr.attr,
++	&gip_profile_page_22.attr.attr,
++	&gip_profile_page_23.attr.attr,
++	&gip_profile_page_24.attr.attr,
++	&gip_profile_page_25.attr.attr,
++	&gip_profile_page_26.attr.attr,
++	&gip_profile_page_27.attr.attr,
++	&gip_profile_page_28.attr.attr,
++	&gip_profile_page_29.attr.attr,
++	&gip_profile_page_2a.attr.attr,
++	&gip_profile_page_2b.attr.attr,
++	NULL,
++};
++
++/* The page layout is only known for firmware 5.17 and later 5.x versions */
++static umode_t gip_profile_visible(struct kobject *kobj,
++				   struct attribute *attr, int n)
++{
++	struct gip_client *client = to_gip_client(kobj_to_dev(kobj));
++	struct gip_hardware *hw = &client->hardware;
++
++	if (client->id || hw->vendor != 0x045e || hw->product != 0x0b00 ||
++	    hw->fw_version[0] != 5 || hw->fw_version[1] < 17)
++		return 0;
++
++	return attr->mode;
++}
++
++static const struct attribute_group gip_profile_group = {
++	.name = "profiles",
++	.attrs = gip_profile_attrs,
++	.is_visible = gip_profile_visible,
++};
++
++static const struct attribute_group *gip_client_groups[] = {
++	&gip_client_group,
++	&gip_profile_group,
++	NULL,
++};
+ 
+ static struct device_type gip_client_type = {
+ 	.groups = gip_client_groups,
+@@ -331,6 +418,9 @@ struct gip_client *gip_get_client(struct gip_adapter *adap, u8 id)
+ 	INIT_WORK(&client->work_unregister, gip_unregister_client);
+ 	spin_lock_init(&client->chunk_ack_lock);
+ 	INIT_DELAYED_WORK(&client->work_chunk_ack, gip_resend_chunk_ack);
++	mutex_init(&client->profile.lock);
++	init_completion(&client->profile.done);
++	spin_lock_init(&client->profile.reply_lock);
+ 
+ 	adap->clients[id] = client;
+ 
+diff --git a/bus/bus.h b/bus/bus.h
+index d82b850..ab9f7ec 100644
+--- a/bus/bus.h
++++ b/bus/bus.h
+@@ -108,6 +108,7 @@ struct gip_client {
+ 	struct gip_audio_config audio_config_out;
+ 
+ 	struct gip_serial_number serial;
++	struct gip_profile_reader profile;
+ };
+ 
+ struct gip_driver_ops {
+diff --git a/bus/protocol.c b/bus/protocol.c
+index d93f777..006f158 100644
+--- a/bus/protocol.c
++++ b/bus/protocol.c
+@@ -30,6 +30,10 @@
+ 
+ #define GIP_VKEY_LEFT_WIN 0x5b
+ 
++#define GIP_ELITE_CONFIG_READ 0x02
++#define GIP_PROFILE_TRIES 2
++#define GIP_PROFILE_TIMEOUT msecs_to_jiffies(1200)
++
+ #define gip_dbg(client, ...) dev_dbg(&(client)->adapter->dev, __VA_ARGS__)
+ #define gip_warn(client, ...) dev_warn(&(client)->adapter->dev, __VA_ARGS__)
+ #define gip_err(client, ...) dev_err(&(client)->adapter->dev, __VA_ARGS__)
+@@ -53,6 +57,7 @@ enum gip_command_core {
+ enum gip_command_client {
+ 	GIP_CMD_RUMBLE = 0x09,
+ 	GIP_CMD_INPUT = 0x20,
++	GIP_CMD_ELITE_CONFIG = 0x4d,
+ };
+ 
+ enum gip_option {
+@@ -477,7 +482,11 @@ static int gip_acknowledge_len(struct gip_client *client,
+ 	hdr.packet_length = sizeof(pkt);
+ 
+ 	pkt.command = ack->command;
+-	pkt.options = client->id | GIP_OPT_INTERNAL;
++	/*
++	 * Name the packet as it was sent. An Elite Series 2 ignores the
++	 * acknowledgment of a profile page otherwise and repeats the page.
++	 */
++	pkt.options = client->id | (ack->options & GIP_OPT_INTERNAL);
+ 	pkt.length = cpu_to_le16(len);
+ 	pkt.remaining = cpu_to_le16(remaining);
+ 
+@@ -848,6 +857,67 @@ int gip_init_extra_data(struct gip_client *client)
+ }
+ EXPORT_SYMBOL_GPL(gip_init_extra_data);
+ 
++/*
++ * Read one page of the profiles stored on an Elite Series 2. Only the read
++ * sub-command is ever sent, and only for the known profile pages.
++ */
++int gip_read_profile_page(struct gip_client *client, u8 page,
++			  struct gip_profile_reply *reply)
++{
++	struct gip_profile_reader *reader = &client->profile;
++	/* even pages hold the button mapping, odd pages the stick curves */
++	u8 data[] = {
++		GIP_ELITE_CONFIG_READ,
++		page,
++		page & 1 ? GIP_PROFILE_CURVES_LEN : GIP_PROFILE_MAPPING_LEN,
++	};
++	unsigned long flags;
++	int tries, err;
++
++	if (page < GIP_PROFILE_PAGE_FIRST || page > GIP_PROFILE_PAGE_LAST)
++		return -EINVAL;
++
++	err = mutex_lock_interruptible(&reader->lock);
++	if (err)
++		return err;
++
++	spin_lock_irqsave(&reader->reply_lock, flags);
++	reinit_completion(&reader->done);
++	reader->wanted = page;
++	spin_unlock_irqrestore(&reader->reply_lock, flags);
++
++	err = -ETIMEDOUT;
++	for (tries = 0; tries < GIP_PROFILE_TRIES && err == -ETIMEDOUT; tries++) {
++		struct gip_header hdr = {
++			.command = GIP_CMD_ELITE_CONFIG,
++			.options = client->id | GIP_OPT_ACKNOWLEDGE,
++			.packet_length = sizeof(data),
++		};
++		long left;
++
++		err = gip_send_pkt(client, &hdr, data);
++		if (err)
++			break;
++
++		left = wait_for_completion_interruptible_timeout(&reader->done,
++								 GIP_PROFILE_TIMEOUT);
++		if (left < 0)
++			err = left;
++		else if (!left)
++			err = -ETIMEDOUT;
++	}
++
++	spin_lock_irqsave(&reader->reply_lock, flags);
++	reader->wanted = 0;
++	if (!err)
++		*reply = reader->reply;
++	spin_unlock_irqrestore(&reader->reply_lock, flags);
++
++	mutex_unlock(&reader->lock);
++
++	return err;
++}
++
+ void gip_disable_audio(struct gip_client *client)
+ {
+ 	struct gip_adapter *adap = client->adapter;
+@@ -1704,6 +1774,39 @@ static int gip_handle_pkt_firmware(struct gip_client *client, void *data,
+ 	return err;
+ }
+ 
++static int gip_handle_pkt_elite_config(struct gip_client *client, void *data,
++				       u32 len)
++{
++	struct gip_profile_reader *reader = &client->profile;
++	struct gip_profile_reply *reply = data + 1;
++	u32 head = 1 + offsetof(struct gip_profile_reply, data);
++	unsigned long flags;
++	u8 expected;
++
++	if (len < head || *(u8 *)data != GIP_ELITE_CONFIG_READ)
++		return 0;
++
++	expected = reply->page & 1 ? GIP_PROFILE_CURVES_LEN :
++				     GIP_PROFILE_MAPPING_LEN;
++	if (reply->length != expected || len < head + expected)
++		return 0;
++
++	spin_lock_irqsave(&reader->reply_lock, flags);
++
++	/* late and repeated replies are not wanted any more */
++	if (reader->wanted && reader->wanted == reply->page) {
++		memset(&reader->reply, 0, sizeof(reader->reply));
++		memcpy(&reader->reply, reply,
++		       offsetof(struct gip_profile_reply, data) + expected);
++		reader->wanted = 0;
++		complete(&reader->done);
++	}
++
++	spin_unlock_irqrestore(&reader->reply_lock, flags);
++
++	return 0;
++}
++
+ static int gip_dispatch_pkt(struct gip_client *client,
+ 			    struct gip_header *hdr, void *data, u32 len)
+ {
+@@ -1739,6 +1842,8 @@ static int gip_dispatch_pkt(struct gip_client *client,
+ 		return gip_handle_pkt_input(client, data, len);
+ 	case GIP_CMD_FIRMWARE:
+ 		return gip_handle_pkt_firmware(client, data, len);
++	case GIP_CMD_ELITE_CONFIG:
++		return gip_handle_pkt_elite_config(client, data, len);
+ 	default:
+ 		pr_debug("%s: Unknown hdr command: 0x%02x", __func__,
+ 			 hdr->command);
+diff --git a/bus/protocol.h b/bus/protocol.h
+index 829069f..57e2bd7 100644
+--- a/bus/protocol.h
++++ b/bus/protocol.h
+@@ -5,6 +5,9 @@
+ 
+ #pragma once
+ 
++#include <linux/completion.h>
++#include <linux/mutex.h>
++#include <linux/spinlock.h>
+ #include <linux/types.h>
+ #include <linux/uuid.h>
+ 
+@@ -92,6 +95,30 @@ struct gip_chunk_buffer {
+ 	u8 data[];
+ };
+ 
++/* The stored profiles of an Elite Series 2, read one page at a time */
++#define GIP_PROFILE_PAGE_FIRST 0x20
++#define GIP_PROFILE_PAGE_LAST 0x2b
++#define GIP_PROFILE_MAPPING_LEN 56
++#define GIP_PROFILE_CURVES_LEN 43
++
++struct gip_profile_reply {
++	u8 flags;
++	u8 page;
++	u8 length;
++	u8 data[GIP_PROFILE_MAPPING_LEN];
++} __packed;
++
++struct gip_profile_reader {
++	/* one request at a time */
++	struct mutex lock;
++	struct completion done;
++
++	/* protects wanted and reply */
++	spinlock_t reply_lock;
++	u8 wanted;
++	struct gip_profile_reply reply;
++};
++
+ struct gip_hardware {
+ 	u16 vendor;
+ 	u16 product;
+@@ -148,6 +175,8 @@ int gip_set_led_mode(struct gip_client *client,
+ int gip_send_audio_samples(struct gip_client *client, void *samples);
+ int gip_init_extra_data(struct gip_client *client);
+ int gip_send_get_serial_number(struct gip_client *client);
++int gip_read_profile_page(struct gip_client *client, u8 page,
++			  struct gip_profile_reply *reply);
+ 
+ bool gip_has_interface(struct gip_client *client, const guid_t *guid);
+ int gip_set_encryption_key(struct gip_client *client, u8 *key, int len);

@@ -1,0 +1,40 @@
+# xpadneo 0.10.6 (pinned) + the Controla-X patches, for Xbox controllers over Bluetooth.
+# The patches live in driver/bluetooth/; packaging/drivers/build.sh copies them in beside this file.
+pkgname=controla-x-xpadneo-dkms
+pkgver=0.10.6.cx1
+pkgrel=1
+pkgdesc='xpadneo 0.10.6 with stick correction and controller settings for Controla-X, logs why a controller disconnects'
+url='https://github.com/atar-axis/xpadneo'
+license=('GPL-2.0-only' 'GPL-3.0-or-later')
+arch=('any')
+# "xpadneo" has the udev rules (Omarchy's package, or controla-x-xpadneo-rules);
+# a kernel's own module stays installed as the way back.
+depends=('dkms' 'xpadneo')
+makedepends=('git')
+# No provides=('xpadneo-dkms'): Omarchy's "xpadneo" conflicts with xpadneo-dkms.
+conflicts=('xpadneo-dkms')
+# v0.10.6. The whole commit, not the tag: a tag can be moved.
+_commit=c7cb7f771350324716a795a1f3d3e5f17cfff824
+source=("xpadneo::git+$url.git#commit=$_commit" 'xpadneo-log.patch' 'xpadneo-sticks.patch' 'xpadneo-settings.patch')
+sha256sums=('SKIP' 'fc5a7839869f70536440c27c8a1f566af81ae4552a495fbfd0e348ac02cf65dc' '182f9201c8b7b70c72743d7b901634b4bb41b5b76e7d93bee9bfde3b30161054' '80643a967f5b3969a099876e6905a96813402b69fd46755e0977699438360cb1')
+
+prepare() {
+  cd xpadneo
+  [[ $(git rev-parse HEAD) == "$_commit" ]]
+  git apply ../xpadneo-log.patch
+  git apply ../xpadneo-sticks.patch
+  git apply ../xpadneo-settings.patch
+}
+
+package() {
+  local d="$pkgdir/usr/src/hid-xpadneo-$pkgver"
+  mkdir -p "$d"
+  cp -r xpadneo/hid-xpadneo/src "$d/"
+  # Without upstream's POST_ scripts: they only delete an old file in /etc.
+  # The name with "_" is the same module for the kernel, but another file for
+  # DKMS: it neither compares versions with the kernel's own hid-xpadneo.ko nor
+  # moves it away. updates/ goes first; if ours does not build, the kernel's loads.
+  sed "s/@DO_NOT_CHANGE@/$pkgver/; /^POST_/d" xpadneo/hid-xpadneo/dkms.conf.in > "$d/dkms.conf"
+  echo 'DEST_MODULE_NAME[0]="hid_xpadneo"' >> "$d/dkms.conf"
+  install -Dm644 xpadneo/LICENSES/* -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

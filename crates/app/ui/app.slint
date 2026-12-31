@@ -1,0 +1,1886 @@
+// The window of design/mockup.html: controller tabs, profiles, the picture
+// between two columns, the pages and the save bar.
+import "../fonts/Barlow-Medium.ttf";
+import "../fonts/Barlow-SemiBold.ttf";
+import "../fonts/BarlowSemiCondensed-Medium.ttf";
+import "../fonts/BarlowSemiCondensed-SemiBold.ttf";
+import { ScrollView, Palette } from "std-widgets.slint";
+import { CapData, Theme, Nav, Speech, Label, Btn, TextButton, Motion, Hand } from "widgets.slint";
+import { Choice, Night, Arrive, Soft, Strong, Numeral, Line, Travel, Locked, Curve, Gauge, Glass, Thumb, Pressed, Box, Word, Meters } from "night.slint";
+import { Header, TabData } from "header.slint";
+import { Picture, PartData, LightData, MarkData, DotData } from "picture.slint";
+import { Editor, HealthPage, FirstScreen, FirstData, KeyData, SliderData, StickData, SwatchData, RowData, Page, CurveData, ModeData, SpotData, TrailPart, MeterData } from "pages.slint";
+
+export { Motion, Hand, CapData, TabData, PartData, LightData, MarkData, DotData, FirstData, KeyData, SliderData, StickData, SwatchData, RowData, Page, CurveData, ModeData, SpotData, TrailPart, MeterData }
+
+// The pictures of the built-in pack, inside the binary.
+export global Builtin {
+    out property <image> front: @image-url("../pictures/builtin/front.png");
+    out property <image> front-standard: @image-url("../pictures/builtin/front-standard.png");
+    out property <image> back: @image-url("../pictures/builtin/back.png");
+    out property <image> back-standard: @image-url("../pictures/builtin/back-standard.png");
+}
+
+// A box of the stage, opaque, laid on it at this place in physical pixels.
+export struct BoxData {
+    picture: image,
+    x: int,
+    y: int,
+}
+
+export struct EntryData {
+    id: string,
+    name: string,
+    value: string,
+    changed: bool,
+    // The value has two lines, so both texts are smaller.
+    long: bool,
+    cap: CapData,
+    // What it sends, if that is another button.
+    sends-other: bool,
+    sent: CapData,
+}
+
+component Name inherits Label {
+    font-family: "Barlow Semi Condensed";
+    font-size: 17px;
+}
+
+// One entry of a column: the button's name and what it sends.
+component Entry inherits Btn {
+    in property <EntryData> data;
+    in property <bool> mirrored;
+    in property <bool> selected;
+    // "now" says it is changed, as on the screen.
+    label: data.value == "" ? data.name : data.name + (data.changed ? " now sends " : " sends ") + data.value;
+    spot: "line-" + data.id;
+    height: 36px;
+    border-radius: 6px;
+    border-width: 2px;
+    border-color: selected ? Theme.amber : self.hovered ? Theme.line : transparent;
+    background: selected || data.changed ? Theme.raised : transparent;
+
+    // The name sits on the outer side, the value toward the picture.
+    Name {
+        x: root.mirrored ? parent.width - self.width - 12px : 12px;
+        width: self.preferred-width;
+        text: root.data.name;
+        color: Theme.soft;
+        font-size: root.data.long ? 14px : 17px;
+    }
+
+    Name {
+        x: root.mirrored ? 12px : parent.width - self.width - 12px;
+        width: self.preferred-width;
+        // "now" says it is changed; the color only repeats that.
+        text: (root.data.changed ? "now " : "") + root.data.value;
+        color: root.data.changed ? Theme.amber : Theme.text;
+        font-weight: 600;
+        font-size: root.data.long ? 14px : 17px;
+        horizontal-alignment: root.data.long && !root.mirrored ? right : left;
+    }
+}
+
+// The save bar's text, dark on light: wrapped, never cut off.
+component SaveWords inherits Label {
+    color: Theme.ink;
+    font-weight: 600;
+    wrap: word-wrap;
+    horizontal-alignment: left;
+}
+
+// The save bar is light, so its buttons are dark on light.
+component BarButton inherits Btn {
+    in property <string> text;
+    in property <bool> solid;
+    label: text;
+    scrolls: false;
+    // The white focus ring would not show on the light bar.
+    ring: Theme.ink;
+    ring-gap: 3px;
+    ring-radius: 12px;
+    width: words.preferred-width + 36px;
+    height: 42px;
+    border-radius: 8px;
+    border-width: 2px;
+    border-color: Theme.ink;
+    background: solid ? Theme.ink : self.hovered ? #c4ccd3 : transparent;
+
+    words := Label {
+        text: root.text;
+        color: root.solid ? Theme.text : Theme.ink;
+        horizontal-alignment: center;
+    }
+}
+
+// Said by a screen reader when its text changes; nothing is drawn. One for
+// both looks, so that nothing is said twice or again when the look changes.
+component Say inherits Rectangle {
+    in property <string> text;
+    in property <bool> urgent;
+    width: 1px;
+    height: 1px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: text;
+    accessible-live-region: text == "" ? AccessibleLiveness.off : urgent ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
+}
+
+export component AppWindow inherits Window {
+    in property <string> app-name;
+    in property <string> footer;
+    in property <[TabData]> tabs;
+    in property <int> pad;
+    in property <int> step;
+    in property <string> health: "Checking...";
+    in property <bool> healthy: true;
+    in property <[RowData]> checks;
+    in property <bool> checking;
+    in-out property <bool> health-page;
+    // The first screen; its `setup` is "" when there is none.
+    in property <FirstData> first;
+    in property <bool> can-open-terminal;
+    in property <string> terminal-note;
+    callback open-terminal;
+    callback look-around;
+    callback recheck;
+
+    in property <[string]> profiles;
+    // Said before a profile's name; empty when the name has the word.
+    in property <string> profile-prefix;
+    in property <int> slot;
+    in property <bool> elite;
+    in property <bool> back;
+
+    // The chosen line of the list was clicked again: it is closed.
+    in-out property <bool> folded;
+    changed selected => {
+        root.folded = false;
+    }
+    in property <[EntryData]> left-entries;
+    in property <[EntryData]> right-entries;
+    in property <string> selected;
+
+    in property <image> picture;
+    in property <float> picture-width: 1;
+    in property <float> picture-height: 1;
+    in property <[PartData]> parts;
+    in property <[LightData]> lights;
+    in property <string> hovered;
+    // Where the line meets the selected part, in picture pixels.
+    in property <bool> anchored;
+    in property <float> anchor-left;
+    in property <float> anchor-right;
+    in property <float> anchor-y;
+
+    // The Buttons page. The stage is the controller in space, drawn by
+    // stage.rs; its marks are where that shows them.
+    // A narrow window keeps the picture above the settings, as on the other pages;
+    // so does a low one, where the settings beside it would have no room.
+    out property <bool> night: !health-page && tabs.length > 0 && root.width >= 740px && root.height >= 500px;
+    in property <image> stage;
+    // While it turns by itself the stage is only the ground, and this box,
+    // opaque, is laid on it at this place in physical pixels.
+    in property <image> stage-box;
+    in property <int> stage-box-x;
+    in property <int> stage-box-y;
+    // While only the thumbs move, their boxes are laid on the stage.
+    in property <[BoxData]> stick-boxes;
+    in property <[PartData]> stage-parts;
+    in property <[LightData]> stage-lights;
+    // Between the sides there is nothing to point at.
+    in property <bool> turning;
+    // While something moves: a frame for each picture of the screen.
+    in property <bool> ticking;
+    callback frame;
+    property <duration> tick: ticking ? animation-tick() : 0ms;
+    changed tick => {
+        if (ticking) {
+            frame();
+        }
+    }
+    // The pointer over the stage, -1 to 1 from its middle.
+    callback lean(float, float);
+    callback lean-back;
+
+    // The pages of this controller; `mode` is the id of the one shown.
+    in property <[ModeData]> modes;
+    in property <int> mode;
+    in property <Page> page;
+    in property <string> heading;
+    in property <[KeyData]> keys;
+    in property <[SliderData]> sliders;
+    in property <[SwatchData]> swatches;
+    in property <[int]> slider-groups;
+    // On the Test page: what is held, both sticks and both triggers.
+    in property <[KeyData]> held;
+    in property <[StickData]> thumbs;
+    in property <[int]> pulls;
+    in property <int> swatch;
+    in property <string> curve;
+
+    // The Test page: marks in the order of the parts, and what is held.
+    in property <[MarkData]> marks;
+    in property <[DotData]> dots;
+    in property <string> test-note;
+    in property <[string]> pressed-names;
+    in property <[string]> stick-lines;
+    in property <bool> can-rumble;
+    in property <string> rumble-note;
+
+    // The Sticks page: the stick test, for every controller.
+    in property <bool> meter;
+    in property <[SpotData]> spots;
+    in property <[TrailPart]> trail-left;
+    in property <[TrailPart]> trail-right;
+    in property <[MeterData]> meters;
+    callback start-over;
+    // Calibrating with our driver.
+    in property <string> meter-line;
+    in property <bool> calibrating;
+    in property <bool> can-calibrate;
+    in property <bool> can-normal;
+    in property <bool> meter-enabled: true;
+    callback calibrate;
+    callback cancel-calibration;
+    callback back-to-normal;
+    callback stick-zone(int, int);
+    callback compare(int, bool);
+    callback take-as-is(int);
+
+    // What a real controller has stored.
+    in property <[string]> real-lines;
+    in property <[CurveData]> graphs;
+    in property <bool> has-free-color;
+    in property <color> free-color;
+    in property <bool> can-read-again;
+    in property <string> backup-note;
+    in property <[string]> backups;
+    // What can be done on this page, or why nothing can.
+    in property <string> view-note;
+    // The light and trigger pages of a real controller show their controls.
+    in property <bool> can-change;
+    callback read-again;
+    callback back-up;
+    callback list-backups;
+    callback restore(int);
+
+    // Empty when there is nothing to save.
+    in property <string> save-text;
+    // The profile the controller uses, -1 if none or not known.
+    in property <int> in-use: -1;
+    // How to use the shown profile, if the controller uses another.
+    in property <string> use-hint;
+    // Where the settings of a controller without paddles are kept.
+    in property <string> pc-line;
+    // On the Test page: what the buttons show as.
+    in property <string> test-hint;
+    // "Reset to normal" can fill in the defaults.
+    in property <bool> can-reset;
+    callback reset;
+    in property <string> save-word: "Save to controller";
+    // The save bar tells of a failed save: said at once.
+    in property <bool> save-alarm;
+    // False while a save runs, or when the bar only tells how it ended.
+    in property <bool> can-save;
+
+    callback pick-pad(int);
+    callback pick-slot(int);
+    callback flip;
+    callback pick-part(string);
+    callback hover-picture(float, float);
+    callback leave-picture;
+    callback click-picture(float, float);
+    callback pick-mode(int);
+    callback open-triggers;
+    callback pick-key(string);
+    callback slide(int, int);
+    callback pick-color(int);
+    callback undo;
+    callback save;
+    callback check-again;
+    // The size the picture is drawn at changed.
+    callback picture-resized;
+    // The health page covered or uncovered the controller's pages.
+    callback view-changed;
+    callback rumble(int);
+
+    changed health-page => {
+        view-changed();
+    }
+
+    title: app-name;
+    preferred-width: 1180px;
+    preferred-height: 860px;
+    // The desktop's larger text: the window grows no larger on the screen.
+    in property <float> text-scale: 1;
+    min-width: 760px / text-scale;
+    min-height: 600px / text-scale;
+    background: night ? Night.ground : Theme.bench;
+    default-font-family: "Barlow";
+    default-font-weight: 500;
+
+    // The height of the save bar of the narrow look.
+    property <length> bar-height;
+    property <bool> viewing: page == Page.view-buttons || page == Page.view-sticks || page == Page.view-triggers || page == Page.view-light;
+    property <bool> narrow: root.width <= 860px;
+    property <length> main-width: min(root.width, 1180px) - 40px;
+    property <length> column: 215px;
+    property <length> stage-x: narrow ? 0px : column + 10px;
+    property <length> stage-width: narrow ? main-width : main-width - 2 * column - 20px;
+    // 450px in the preferred window, as in the mockup.
+    property <length> stage-height: narrow ? 300px : clamp(root.height - 410px, 360px, 600px);
+    property <float> zoom: min(stage-width / 1px / picture-width, stage-height / 1px / picture-height);
+    property <length> picture-x: stage-x + (stage-width - picture-width * zoom * 1px) / 2;
+    property <length> picture-y: (stage-height - picture-height * zoom * 1px) / 2;
+    out property <length> shown-width: picture-width * zoom * 1px;
+    out property <length> shown-height: picture-height * zoom * 1px;
+
+    // The settings of the Buttons page, and the stage left of them.
+    property <length> panel-width: clamp(root.width * 0.373, 350px, 470px);
+    property <length> stage-room: root.width - panel-width;
+    out property <float> stage-zoom: min(0.95 * stage-room / 1px / picture-width,
+        max(200, (root.height - 190px) / 1px) / picture-height, 0.8);
+    property <length> stage-left: 0.5 * stage-room - picture-width * stage-zoom * 0.5px;
+    property <length> stage-top: max(60px, 40px + (root.height - picture-height * stage-zoom * 1px) / 2 - 36px);
+    // What of the stage can be seen, as if the controller were in its middle.
+    out property <length> seen-width: stage-room + 90px;
+    out property <length> seen-below: root.height - stage-top - picture-height * stage-zoom * 0.5px;
+    // The part of the stage picture that has the controller in its middle.
+    in property <int> stage-lit;
+    changed stage-zoom => {
+        picture-resized();
+    }
+    changed night => {
+        picture-resized();
+    }
+
+    changed shown-width => {
+        picture-resized();
+    }
+    changed shown-height => {
+        picture-resized();
+    }
+
+    // Where the keyboard goes on after its button went: the line of the
+    // chosen button, or the page.
+    function back-to-work() {
+        Nav.ask(root.mode == 0 && root.selected != "" ? "line-" + root.selected : "mode-" + root.mode);
+    }
+    // When the asked place is not there: the page, or the health button.
+    property <string> home-spot: root.tabs.length > 0 && !root.health-page ? "mode-" + root.mode : "health";
+    Timer {
+        interval: 60ms;
+        running: Nav.want != "";
+        triggered => {
+            Nav.want = Nav.want == root.home-spot ? "" : root.home-spot;
+        }
+    }
+    // The open line of the Buttons page.
+    property <bool> line-shown: root.night && root.mode == 0 && root.selected != "" && root.page != Page.stored && !root.folded;
+
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+    }
+
+    // Row of the selected entry in its column, or -1.
+    pure function row-of(entries: [EntryData], id: string) -> int {
+        return entries.length > 0 && entries[0].id == id ? 0
+            : entries.length > 1 && entries[1].id == id ? 1
+            : entries.length > 2 && entries[2].id == id ? 2
+            : entries.length > 3 && entries[3].id == id ? 3
+            : entries.length > 4 && entries[4].id == id ? 4
+            : entries.length > 5 && entries[5].id == id ? 5
+            : entries.length > 6 && entries[6].id == id ? 6
+            : entries.length > 7 && entries[7].id == id ? 7
+            : entries.length > 8 && entries[8].id == id ? 8
+            : -1;
+    }
+
+    // From the entry's edge, a short level piece, then straight to the part.
+    pure function wire(from: length, toward: length, y: length, x2: length, y2: length) -> string {
+        return "M" + from / 1px + " " + y / 1px + "L" + (from + toward) / 1px + " " + y / 1px
+            + "L" + x2 / 1px + " " + y2 / 1px;
+    }
+
+    property <int> left-row: row-of(root.left-entries, selected);
+    property <int> right-row: row-of(root.right-entries, selected);
+    property <length> column-height: narrow ? max(left-entries.length, right-entries.length) * 40px : stage-height;
+    property <string> wire-path: narrow || mode != 0 || !anchored ? ""
+        : left-row >= 0 ? wire(column, 22px, (left-row + 0.5) * stage-height / left-entries.length,
+            picture-x + anchor-left * zoom * 1px - 3px, picture-y + anchor-y * zoom * 1px)
+        : right-row >= 0 ? wire(main-width - column, -22px, (right-row + 0.5) * stage-height / right-entries.length,
+            picture-x + anchor-right * zoom * 1px + 3px, picture-y + anchor-y * zoom * 1px)
+        : "";
+
+    // The control went away with its controller: nothing has the focus then.
+    property <int> pads: tabs.length;
+    changed pads => {
+        if (self.pads == 0 && !root.health-page) {
+            Nav.kept = false;
+        }
+    }
+
+    forward-focus: keys-root;
+    // While something moves, each frame shows a change, if only of one unseen
+    // pixel: the screen paces the window only by the pictures it shows.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: 1px;
+        background: tick / 1ms > 0 ? #ffffff00 : #00000000;
+    }
+
+    keys-root := FocusScope {
+        focus-on-click: false;
+        // Only for the keys nobody else takes.
+        focus-on-tab-navigation: false;
+        // Escape closes what is open, and the focus goes to what opened it.
+        key-pressed(event) => {
+            if (event.text != Key.Escape) {
+                return reject;
+            }
+            if (root.health-page) {
+                root.health-page = false;
+                Nav.ask("health");
+            } else if (root.viewing && root.backups.length > 0) {
+                root.list-backups();
+                Nav.ask("restore");
+            } else if (root.line-shown) {
+                root.folded = true;
+                Nav.ask("line-" + root.selected);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+
+        // Not in the tree while the other look is shown: a screen reader
+        // finds each thing once.
+        if !root.night: VerticalLayout {
+            Header {
+                tabs: root.tabs;
+                selected: root.pad;
+                step: root.step;
+                health: root.health;
+                healthy: root.healthy;
+                checking: root.checking;
+                pick(i) => {
+                    root.health-page = false;
+                    root.pick-pad(i);
+                    Nav.ask("pad-" + i);
+                }
+                open-health => {
+                    root.health-page = true;
+                    scroll.content-y = 0px;
+                    Nav.ask("health-back");
+                    if (!Nav.kept) {
+                        // Escape still has to work.
+                        keys-root.focus();
+                    }
+                }
+            }
+
+            scroll := ScrollView {
+                property <int> focus-moves: Nav.moves;
+                changed focus-moves => {
+                    if (Nav.y < self.absolute-position.y + 8px) {
+                        self.content-y = min(0px, self.content-y + self.absolute-position.y + 8px - Nav.y);
+                    } else if (Nav.y + Nav.height > self.absolute-position.y + self.height - 80px) {
+                        self.content-y -= Nav.y + Nav.height - self.absolute-position.y - self.height + 80px;
+                    }
+                }
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                mouse-drag-pan-enabled: false;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, body.preferred-height);
+
+                body := VerticalLayout {
+                    width: scroll.visible-width;
+                    alignment: start;
+
+                    if root.health-page: HorizontalLayout {
+                        alignment: center;
+                        padding: 20px;
+                        HealthPage {
+                            width: min(root.width - 60px, 960px);
+                            checks: root.checks;
+                            checking: root.checking;
+                            check-again => {
+                                root.check-again();
+                            }
+                            back => {
+                                root.health-page = false;
+                                Nav.ask("health");
+                            }
+                        }
+                    }
+
+                    if !root.health-page && root.tabs.length == 0 && root.first.setup != "": HorizontalLayout {
+                        alignment: center;
+                        padding: 20px;
+                        padding-top: 32px;
+                        FirstScreen {
+                            width: min(root.width - 60px, 720px);
+                            first: root.first;
+                            can-open-terminal: root.can-open-terminal;
+                            terminal-note: root.terminal-note;
+                            open-terminal => {
+                                root.open-terminal();
+                            }
+                            // The demo opens in a window of its own; this one stays.
+                            look-around => {
+                                root.look-around();
+                            }
+                            details => {
+                                root.health-page = true;
+                                Nav.ask("health-back");
+                                if (!Nav.kept) {
+                                    // The button is gone with its page: Escape still has to work.
+                                    keys-root.focus();
+                                }
+                                scroll.content-y = 0px;
+                            }
+                            recheck => {
+                                root.recheck();
+                            }
+                        }
+                    }
+
+                    if !root.health-page && root.tabs.length == 0 && root.first.setup == "": VerticalLayout {
+                        padding: 40px;
+                        spacing: 8px;
+                        Label {
+                            text: "No controller connected";
+                            font-size: 22px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+
+                        Label {
+                            text: "Switch it on. If it does not appear, open the health list at the top right.";
+                            color: Theme.soft;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if !root.health-page && root.tabs.length > 0: VerticalLayout {
+                        padding-top: 18px;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            VerticalLayout {
+                                width: root.main-width;
+                                spacing: 6px;
+
+                                // Profiles and the flip button, which goes on
+                                // to the next row when there is no room.
+                                if root.profiles.length > 0 || root.elite: FlexboxLayout {
+                                    spacing: 8px;
+                                    alignment: stretch;
+                                        for name[i] in root.profiles: Btn {
+                                            height: 40px;
+                                            horizontal-stretch: 0;
+                                            label: root.profile-prefix + name + (i == root.slot ? ", selected" : "") + (i == root.in-use ? ", in use" : "");
+                                            spot: "slot-" + i;
+                                            border-radius: 8px;
+                                            border-width: 2px;
+                                            border-color: i == root.slot ? Theme.text : self.hovered ? Theme.line : transparent;
+                                            background: i == root.slot ? Theme.raised : transparent;
+                                            activate => {
+                                                root.pick-slot(i);
+                                                Nav.ask("slot-" + i);
+                                            }
+
+                                            HorizontalLayout {
+                                                padding-left: 16px;
+                                                padding-right: 16px;
+                                                spacing: 10px;
+                                                // Which of the three profile lights this is. Four
+                                                // names need the room in a narrow window.
+                                                if root.elite && !root.narrow: HorizontalLayout {
+                                                    spacing: 3px;
+                                                    for dot in 3: VerticalLayout {
+                                                        alignment: center;
+                                                        Rectangle {
+                                                            width: 8px;
+                                                            height: 8px;
+                                                            border-radius: 4px;
+                                                            border-width: 1.5px;
+                                                            border-color: i == root.slot ? Theme.text : Theme.soft;
+                                                            background: dot == i ? self.border-color : transparent;
+                                                        }
+                                                    }
+                                                }
+
+                                                Label {
+                                                    text: i == root.in-use ? name + " (in use)" : name;
+                                                    color: i == root.slot ? Theme.text : Theme.soft;
+                                                }
+                                            }
+                                        }
+
+                                    // Pushes the button to the right end.
+                                    Rectangle {
+                                        height: 0px;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    if root.elite && root.page != Page.test: TextButton {
+                                        horizontal-stretch: 0;
+                                        height: 40px;
+                                        background: self.hovered ? Theme.raised : transparent;
+                                        border-width: 1px;
+                                        outlined: true;
+                                        text: root.back ? "Show front" : "Show paddles";
+                                        spot: "flip";
+                                        activate => {
+                                            root.flip();
+                                            // The line that had the focus may be on the other side.
+                                            Nav.ask("flip");
+                                        }
+                                    }
+                                }
+
+                                // Columns, picture and line.
+                                Rectangle {
+                                    height: root.narrow ? root.stage-height + root.column-height + 10px : root.stage-height;
+
+                                    // The two columns; side 0 is the left one.
+                                    for side in 2: Rectangle {
+                                        property <[EntryData]> entries: side == 0 ? root.left-entries : root.right-entries;
+                                        x: side == 0 ? 0px : root.narrow ? (root.main-width + 10px) / 2 : root.main-width - root.column;
+                                        y: root.narrow ? root.stage-height + 10px : 0px;
+                                        width: root.narrow ? (root.main-width - 10px) / 2 : root.column;
+                                        height: root.column-height;
+
+                                        for data[i] in entries: Entry {
+                                            x: 0;
+                                            y: (i + 0.5) * parent.height / entries.length - self.height / 2;
+                                            width: parent.width;
+                                            data: data;
+                                            mirrored: side == 1;
+                                            selected: data.id == root.selected && root.mode == 0;
+                                            activate => {
+                                                root.pick-part(data.id);
+                                            }
+                                        }
+                                    }
+
+                                    Picture {
+                                        x: root.picture-x;
+                                        y: root.picture-y;
+                                        source: root.picture;
+                                        picture-width: root.picture-width;
+                                        picture-height: root.picture-height;
+                                        zoom: root.zoom;
+                                        parts: root.parts;
+                                        lights: root.lights;
+                                        marks: root.marks;
+                                        dots: root.dots;
+                                        selected: root.mode == 0 ? root.selected : "";
+                                        hovered: root.hovered;
+                                        hover(x, y) => {
+                                            root.hover-picture(x, y);
+                                        }
+                                        leave => {
+                                            root.leave-picture();
+                                        }
+                                        click(x, y) => {
+                                            root.click-picture(x, y);
+                                        }
+                                    }
+
+                                    if root.wire-path != "": Path {
+                                        x: 0;
+                                        y: 0;
+                                        width: root.main-width;
+                                        height: root.stage-height;
+                                        viewbox-width: self.width / 1px;
+                                        viewbox-height: self.height / 1px;
+                                        commands: root.wire-path;
+                                        stroke: Theme.bench;
+                                        stroke-width: 7px;
+                                    }
+
+                                    if root.wire-path != "": Path {
+                                        x: 0;
+                                        y: 0;
+                                        width: root.main-width;
+                                        height: root.stage-height;
+                                        viewbox-width: self.width / 1px;
+                                        viewbox-height: self.height / 1px;
+                                        commands: root.wire-path;
+                                        stroke: Theme.amber;
+                                        stroke-width: 3px;
+                                    }
+                                }
+                            }
+                        }
+
+                        // The page tabs, over a line across the window; in
+                        // a row of their own when the window is too narrow.
+                        VerticalLayout {
+                            FlexboxLayout {
+                                padding-top: 14px;
+                                alignment: center;
+                                spacing-horizontal: 4px;
+                                spacing-vertical: 0px;
+                                for m in root.modes: Btn {
+                                    height: 47px;
+                                    min-width: tab-name.preferred-width + 40px;
+                                    label: m.name + (m.id == root.mode ? ", selected" : "");
+                                    spot: "mode-" + m.id;
+                                    activate => {
+                                        root.pick-mode(m.id);
+                                        Nav.ask("mode-" + m.id);
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: 20px;
+                                        padding-right: 20px;
+                                        tab-name := Label {
+                                            text: m.name;
+                                            color: m.id == root.mode ? Theme.text : Theme.soft;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        y: parent.height - 4px;
+                                        height: 4px;
+                                        background: m.id == root.mode ? Theme.amber : transparent;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                        }
+
+                        if root.meter && root.test-note != "": HorizontalLayout {
+                            alignment: center;
+                            padding-top: 20px;
+                            Label {
+                                width: min(root.width - 60px, 560px);
+                                text: root.test-note;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.meter && root.test-note == "": HorizontalLayout {
+                            alignment: center;
+                            padding-top: 20px;
+                            Meters {
+                                width: min(root.width - 60px, 560px);
+                                spots: root.spots;
+                                trail-left: root.trail-left;
+                                trail-right: root.trail-right;
+                                meters: root.meters;
+                                start-over => {
+                                    root.start-over();
+                                }
+                                line: root.meter-line;
+                                calibrating: root.calibrating;
+                                can-calibrate: root.can-calibrate;
+                                can-normal: root.can-normal;
+                                enabled: root.meter-enabled;
+                                calibrate => {
+                                    root.calibrate();
+                                }
+                                cancel => {
+                                    root.cancel-calibration();
+                                }
+                                normal => {
+                                    root.back-to-normal();
+                                }
+                                zone(stick, value) => {
+                                    root.stick-zone(stick, value);
+                                }
+                                compare(stick, after) => {
+                                    root.compare(stick, after);
+                                }
+                                as-is(stick) => {
+                                    root.take-as-is(stick);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Editor {
+                                width: min(root.width - 60px, 960px);
+                                padding-top: 20px;
+                                padding-bottom: 20px;
+                                page: root.page;
+                                heading: root.heading;
+                                keys: root.keys;
+                                sliders: root.sliders;
+                                swatches: root.swatches;
+                                elite: root.elite;
+                                color: root.swatch;
+                                curve: root.curve;
+                                narrow: root.narrow;
+                                real-lines: root.real-lines;
+                                graphs: root.graphs;
+                                has-free-color: root.has-free-color;
+                                free-color: root.free-color;
+                                can-read-again: root.can-read-again;
+                                backup-note: root.backup-note;
+                                backups: root.backups;
+                                list-backups => {
+                                    root.list-backups();
+                                }
+                                restore(i) => {
+                                    root.restore(i);
+                                    Nav.ask("restore");
+                                }
+                                view-note: root.view-note;
+                                can-change: root.can-change;
+                                use-hint: root.use-hint;
+                                pc-line: root.pc-line;
+                                test-hint: root.test-hint;
+                                can-reset: root.can-reset;
+                                reset => {
+                                    root.reset();
+                                    root.back-to-work();
+                                }
+                                read-again => {
+                                    root.read-again();
+                                    root.back-to-work();
+                                }
+                                back-up => {
+                                    root.back-up();
+                                }
+                                test-note: root.test-note;
+                                pressed-names: root.pressed-names;
+                                stick-lines: root.stick-lines;
+                                can-rumble: root.can-rumble;
+                                rumble-note: root.rumble-note;
+                                rumble(i) => {
+                                    root.rumble(i);
+                                }
+                                pick-key(id) => {
+                                    root.pick-key(id);
+                                }
+                                slide(i, value) => {
+                                    root.slide(i, value);
+                                }
+                                pick-color(i) => {
+                                    root.pick-color(i);
+                                }
+                                open-triggers => {
+                                    root.open-triggers();
+                                    Nav.ask("mode-" + root.mode);
+                                }
+                            }
+                        }
+                    }
+
+                    Label {
+                        text: root.footer;
+                        color: Theme.soft;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        height: 36px;
+                    }
+
+                    // Room, so that the save bar covers nothing.
+                    Rectangle {
+                        height: root.save-text == "" ? 0px : root.bar-height + 2px;
+                    }
+                }
+            }
+        }
+
+        if root.night: stage-area := Rectangle {
+            clip: true;
+            property <bool> pointed: under.has-hover || picture-area.under-pointer;
+            property <length> bar-room: root.save-text != "" ? float-bar.height + 16px : 0px;
+            property <bool> bar-wide: root.stage-room < 620px;
+            animate bar-room {
+                duration: Motion.calm ? 0ms : 380ms;
+                easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+            }
+            changed pointed => {
+                if (!self.pointed) {
+                    root.lean-back();
+                }
+            }
+            Timer {
+                interval: 900ms;
+                running: !Motion.entered && root.left-entries.length > 0;
+                triggered => {
+                    Motion.entered = true;
+                }
+            }
+
+            // On whole physical pixels, as the renderer rounds them, so that the
+            // box lies exactly on the stage.
+            property <length> stage-x: floor((root.stage-left - (root.stage.width * 1phx - picture-area.width) / 2) / 1phx + 0.5) * 1phx;
+            property <length> stage-y: floor((root.stage-top - (root.stage-lit * 1phx - picture-area.height) / 2) / 1phx + 0.5) * 1phx;
+            Image {
+                x: parent.stage-x;
+                y: parent.stage-y;
+                // As it was drawn, pixel by pixel: scaling it again takes longer than
+                // drawing it.
+                width: root.stage.width * 1phx;
+                height: root.stage.height * 1phx;
+                source: root.stage;
+                image-fit: fill;
+            }
+
+            Image {
+                x: parent.stage-x + root.stage-box-x * 1phx;
+                y: parent.stage-y + root.stage-box-y * 1phx;
+                width: root.stage-box.width * 1phx;
+                height: root.stage-box.height * 1phx;
+                source: root.stage-box;
+                image-fit: fill;
+            }
+
+            for b in root.stick-boxes: Image {
+                x: parent.stage-x + b.x * 1phx;
+                y: parent.stage-y + b.y * 1phx;
+                width: b.picture.width * 1phx;
+                height: b.picture.height * 1phx;
+                source: b.picture;
+                image-fit: fill;
+            }
+
+            under := TouchArea {
+                x: 0;
+                width: root.stage-room;
+                // In pixels of the picture: the controller may be drawn beside it.
+                clicked => {
+                    root.click-picture((self.mouse-x - root.stage-left) / 1px / root.stage-zoom, (self.mouse-y - root.stage-top) / 1px / root.stage-zoom);
+                }
+                moved => {
+                    root.lean(2 * self.mouse-x / self.width - 1, 2 * self.mouse-y / self.height - 1);
+                }
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.move) {
+                        root.lean(2 * self.mouse-x / self.width - 1, 2 * self.mouse-y / self.height - 1);
+                    }
+                }
+            }
+
+            picture-area := Picture {
+                x: root.stage-left;
+                y: root.stage-top;
+                picture-width: root.picture-width;
+                picture-height: root.picture-height;
+                zoom: root.stage-zoom;
+                parts: root.stage-parts;
+                lights: root.stage-lights;
+                marks: root.marks;
+                selected: root.mode == 0 ? root.selected : "";
+                hovered: root.hovered;
+                ring: Night.text;
+                bare: root.mode != 0;
+                opacity: root.turning || root.mode == 2 ? 0 : 1;
+                animate opacity {
+                    duration: Motion.calm || root.turning ? 0ms : 220ms;
+                }
+                hover(x, y) => {
+                    root.hover-picture(x, y);
+                    root.lean(2 * (self.x + x * self.zoom * 1px) / root.stage-room - 1, 2 * (self.y + y * self.zoom * 1px) / root.height - 1);
+                }
+                leave => {
+                    root.leave-picture();
+                }
+                click(x, y) => {
+                    root.click-picture(x, y);
+                }
+            }
+
+            Header {
+                x: 8px;
+                y: 0;
+                width: root.stage-room - 8px;
+                clear: true;
+                tabs: root.tabs;
+                selected: root.pad;
+                step: root.step;
+                health: root.health;
+                healthy: root.healthy;
+                checking: root.checking;
+                pick(i) => {
+                    root.pick-pad(i);
+                    Nav.ask("pad-" + i);
+                }
+                open-health => {
+                    root.health-page = true;
+                    Nav.ask("health-back");
+                    if (!Nav.kept) {
+                        // Escape still has to work.
+                        keys-root.focus();
+                    }
+                }
+            }
+
+            // What the panel is drawn on, should the controller reach below it.
+            Rectangle {
+                x: root.stage-room;
+                width: root.panel-width;
+                background: @linear-gradient(90deg, #0b212800 0%, Night.ground 9%);
+            }
+
+            top := VerticalLayout {
+                x: root.stage-room;
+                y: 0;
+                width: root.panel-width;
+                height: self.preferred-height;
+                padding-left: 20px;
+                padding-right: 28px;
+                padding-top: 18px;
+                padding-bottom: 14px;
+                alignment: start;
+
+                Arrive {
+                    order: 0;
+                    FlexboxLayout {
+                        flex-wrap: wrap;
+                        spacing-horizontal: 17px;
+                        spacing-vertical: 0px;
+                        for m in root.modes: Btn {
+                            label: m.name + (m.id == root.mode ? ", selected" : "");
+                            spot: "mode-" + m.id;
+                            height: 38px;
+                            scrolls: false;
+                            border-radius: 5px;
+                            min-width: mode-name.preferred-width;
+                            activate => {
+                                root.pick-mode(m.id);
+                                Nav.ask("mode-" + m.id);
+                            }
+                            mode-name := Label {
+                                text: m.name;
+                                font-size: 15px;
+                                font-weight: m.id == root.mode ? 600 : 500;
+                                color: m.id == root.mode || parent.hovered ? Night.text : Night.soft;
+                            }
+
+                            Rectangle {
+                                y: parent.height - 4px;
+                                height: 3px;
+                                border-radius: 1.5px;
+                                background: m.id == root.mode ? Night.text : transparent;
+                            }
+                        }
+                    }
+                }
+
+                if root.profiles.length > 0: Arrive {
+                    order: 1;
+                    HorizontalLayout {
+                        padding-top: 12px;
+                        padding-bottom: root.use-hint != "" ? 12px : 0px;
+                        spacing: 8px;
+                        alignment: root.profiles.length > 1 ? stretch : start;
+                        for name[i] in root.profiles: Numeral {
+                            number: i + 1;
+                            word: i == 3 && root.profile-prefix == "" ? "None" : "";
+                            caption: i == root.in-use ? "In use" : root.profile-prefix != "" ? name : i == 3 ? "No profile" : "Profile";
+                            lights: root.elite;
+                            chosen: i == root.slot;
+                            flat: root.height < 740px;
+                            horizontal-stretch: 1;
+                            scrolls: false;
+                            label: root.profile-prefix + name + (i == root.slot ? ", selected" : "") + (i == root.in-use ? ", in use" : "");
+                            spot: "slot-" + i;
+                            activate => {
+                                root.pick-slot(i);
+                                Nav.ask("slot-" + i);
+                            }
+                        }
+                    }
+                }
+
+                if root.use-hint != "": Label {
+                    text: root.use-hint;
+                    color: Night.soft;
+                    wrap: word-wrap;
+                    horizontal-alignment: left;
+                }
+
+                if root.pc-line != "": VerticalLayout {
+                    padding-top: 10px;
+                    Label {
+                        text: root.pc-line;
+                        color: Night.soft;
+                        wrap: word-wrap;
+                        horizontal-alignment: left;
+                    }
+                }
+            }
+
+            panel := ScrollView {
+                x: root.stage-room;
+                y: top.height;
+                // Another page opens at its top; the Buttons page scrolls to its open line.
+                property <int> page-mode: root.mode;
+                changed page-mode => {
+                    if (root.mode != 0) {
+                        self.content-y = 0px;
+                    }
+                }
+                width: root.panel-width;
+                height: max(80px, parent.height - top.height - (bar-wide ? bar-room : 0px));
+                horizontal-scrollbar-policy: always-off;
+                mouse-drag-pan-enabled: false;
+                content-width: self.visible-width;
+                // A closed line leaves its room below, so that the list stays in place.
+                property <length> left-open;
+                content-height: max(self.visible-height, settings.preferred-height + (root.folded ? left-open : 0px));
+                property <int> focus-moves: Nav.moves;
+                // Below the fade at the top, so that the ring shows whole.
+                changed focus-moves => {
+                    if (Nav.y < self.absolute-position.y + 40px) {
+                        self.content-y = min(0px, self.content-y + self.absolute-position.y + 40px - Nav.y);
+                    } else if (Nav.y + Nav.height > self.absolute-position.y + self.height - 16px) {
+                        self.content-y -= Nav.y + Nav.height - self.absolute-position.y - self.height + 16px;
+                    }
+                }
+
+                // Shows an opened line whole; all lines before it are closed.
+                function reveal(row: int, inside: length) {
+                    self.left-open = inside;
+                    if (root.page == Page.stored) {
+                        return;
+                    }
+                    if (row * Night.step + self.content-y < 0px) {
+                        self.content-y = -row * Night.step;
+                    } else if ((row + 1) * Night.step + inside + self.content-y > self.height) {
+                        self.content-y = min(0px, max(-row * Night.step, self.height - (row + 1) * Night.step - inside));
+                    }
+                }
+
+                settings := VerticalLayout {
+                    width: panel.visible-width;
+                    padding-left: 20px;
+                    padding-right: 28px;
+                    padding-bottom: 14px;
+                    alignment: start;
+
+                    if root.meter && root.test-note != "": Box {
+                        Label {
+                            text: root.test-note;
+                            color: Night.text;
+                            wrap: word-wrap;
+                            horizontal-alignment: left;
+                        }
+                    }
+
+                    if root.meter && root.test-note == "": Meters {
+                        padding-top: 4px;
+                        padding-bottom: 18px;
+                        spots: root.spots;
+                        trail-left: root.trail-left;
+                        trail-right: root.trail-right;
+                        meters: root.meters;
+                        start-over => {
+                            root.start-over();
+                        }
+                        line: root.meter-line;
+                        calibrating: root.calibrating;
+                        can-calibrate: root.can-calibrate;
+                        can-normal: root.can-normal;
+                        enabled: root.meter-enabled;
+                        calibrate => {
+                            root.calibrate();
+                        }
+                        cancel => {
+                            root.cancel-calibration();
+                        }
+                        normal => {
+                            root.back-to-normal();
+                        }
+                        zone(stick, value) => {
+                            root.stick-zone(stick, value);
+                        }
+                        compare(stick, after) => {
+                            root.compare(stick, after);
+                        }
+                        as-is(stick) => {
+                            root.take-as-is(stick);
+                        }
+                    }
+
+                    // Why there are no settings to show.
+                    if root.page == Page.stored: Arrive {
+                        order: 2;
+                        VerticalLayout {
+                            padding-bottom: 16px;
+                            spacing: 6px;
+                            Label {
+                                text: root.heading;
+                                font-size: 26px;
+                                font-weight: 600;
+                                horizontal-alignment: left;
+                            }
+
+                            for text in root.real-lines: Label {
+                                text: text;
+                                color: Night.soft;
+                                font-size: 17px;
+                                wrap: word-wrap;
+                                horizontal-alignment: left;
+                            }
+                        }
+                    }
+
+                    if root.page == Page.triggers || root.page == Page.view-triggers: VerticalLayout {
+                        spacing: 12px;
+                        padding-bottom: 14px;
+                        for data[i] in root.sliders: Travel {
+                            name: data.label;
+                            value: data.value;
+                            minimum: data.minimum;
+                            maximum: data.maximum;
+                            enabled: root.page == Page.triggers || root.can-change;
+                            moved(value) => {
+                                root.slide(i, value);
+                            }
+                        }
+
+                        if root.page == Page.view-triggers && root.view-note != "": Locked {
+                            text: root.view-note;
+                        }
+
+                        if root.page == Page.triggers: Label {
+                            text: "A shorter travel reaches full power sooner. Good for shooting, less precise for driving.";
+                            color: Night.soft;
+                            wrap: word-wrap;
+                            horizontal-alignment: left;
+                        }
+
+                        for text in root.page == Page.view-triggers ? root.real-lines : []: Label {
+                            text: text;
+                            color: Night.soft;
+                            wrap: word-wrap;
+                            horizontal-alignment: left;
+                        }
+                    }
+
+                    if root.page == Page.test: VerticalLayout {
+                        spacing: 10px;
+                        padding-bottom: 14px;
+                        if root.test-note != "": Box {
+                            Label {
+                                text: root.test-note;
+                                // Keeps the two hyphens of "--demo" apart.
+                                letter-spacing: 0.5px;
+                                color: Night.text;
+                                wrap: word-wrap;
+                                horizontal-alignment: left;
+                            }
+                        }
+
+                        if root.test-note == "": Pressed {
+                            held: root.held;
+                        }
+
+                        if root.test-note == "": HorizontalLayout {
+                            spacing: 10px;
+                            for stick[i] in root.thumbs: Thumb {
+                                horizontal-stretch: 1;
+                                preferred-width: 0px;
+                                name: i == 0 ? "Left stick" : "Right stick";
+                                at-x: stick.x;
+                                at-y: stick.y;
+                                text: stick.text;
+                            }
+                        }
+
+                        if root.test-note == "": Box {
+                            spacing: 0px;
+                            for pull[i] in root.pulls: Gauge {
+                                name: i == 0 ? "Left trigger" : "Right trigger";
+                                value: pull;
+                                enabled: false;
+                            }
+                        }
+
+                        if root.test-note == "" && root.can-rumble: Box {
+                            // The words above the buttons where they do not fit beside.
+                            property <bool> tight: self.width < 340px;
+                            if self.tight: Label {
+                                text: "Vibration";
+                                color: Night.text;
+                                horizontal-alignment: left;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if !parent.tight: Label {
+                                    horizontal-stretch: 1;
+                                    text: "Vibration";
+                                    color: Night.text;
+                                    horizontal-alignment: left;
+                                }
+                                for name[i] in ["Left grip", "Right grip"]: Soft {
+                                    text: name;
+                                    activate => {
+                                        root.rumble(i);
+                                    }
+                                }
+                            }
+
+                            if root.rumble-note != "": Label {
+                                text: root.rumble-note;
+                                color: Night.soft;
+                                wrap: word-wrap;
+                                horizontal-alignment: left;
+                            }
+                        }
+
+                        if root.test-note == "" && root.test-hint != "": Label {
+                            text: root.test-hint;
+                            color: Night.soft;
+                            wrap: word-wrap;
+                            horizontal-alignment: left;
+                        }
+                    }
+
+                    if root.page == Page.light || root.page == Page.view-light: VerticalLayout {
+                        property <bool> open: root.page == Page.light || root.can-change;
+                        spacing: 10px;
+                        padding-bottom: 14px;
+                        // Not one color of the light, but how it is stored.
+                        // Above the box for the light; below it for the grips alone, so
+                        // that a line that comes with a change never moves the slider.
+                        for text in root.page == Page.view-light && root.elite && (!root.can-change || !root.has-free-color) ? root.real-lines : []: HorizontalLayout {
+                            spacing: 12px;
+                            if root.has-free-color: Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                border-radius: 16px;
+                                border-width: 2px;
+                                border-color: Night.text;
+                                background: root.free-color;
+                            }
+                            Label {
+                                text: text;
+                                color: Night.soft;
+                                horizontal-alignment: left;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        for group in root.slider-groups: Box {
+                            spacing: 0px;
+                            if group == 0 && root.elite && parent.open: Rectangle {
+                                // Eight beside each other only where their names fit.
+                                property <int> across: self.width < 330px ? 4 : root.swatches.length;
+                                height: ceil(root.swatches.length / self.across) * 62px;
+                                for swatch[i] in root.swatches: Glass {
+                                    x: mod(i, parent.across) * parent.width / parent.across;
+                                    y: floor(i / parent.across) * 62px;
+                                    width: parent.width / parent.across;
+                                    tint: swatch.color;
+                                    text: swatch.word;
+                                    chosen: i == root.swatch;
+                                    activate => {
+                                        root.pick-color(i);
+                                    }
+                                }
+                            }
+
+                            if group > 0: Label {
+                                text: group == 1 ? "Vibration in the grips" : "Vibration in the triggers";
+                                font-size: 20px;
+                                font-weight: 600;
+                                color: Night.text;
+                                horizontal-alignment: left;
+                            }
+
+                            if group > 0: Label {
+                                text: group == 1 && !root.elite ? "Used by games on this PC." : group == 1 ? "Used by games on Linux, on an Xbox and in Windows." : "Used only on an Xbox and in Windows. You won't feel these on Linux.";
+                                font-size: 15px;
+                                color: Night.soft;
+                                wrap: word-wrap;
+                                horizontal-alignment: left;
+                            }
+
+                            for data[i] in root.sliders: VerticalLayout {
+                                if data.group == group: Gauge {
+                                    name: data.label;
+                                    value: data.value;
+                                    minimum: data.minimum;
+                                    maximum: data.maximum;
+                                    enabled: root.page == Page.light || root.can-change;
+                                    moved(value) => {
+                                        root.slide(i, value);
+                                    }
+                                }
+                            }
+                        }
+
+                        for text in root.page == Page.view-light && !root.elite ? root.real-lines : []: Label {
+                            text: text;
+                            color: Night.soft;
+                            horizontal-alignment: left;
+                            wrap: word-wrap;
+                        }
+
+                        if root.page == Page.view-light && root.view-note != "": Locked {
+                            text: root.view-note;
+                        }
+
+                        if root.page == Page.light && root.elite: Label {
+                            text: "The light shows which profile is active.";
+                            color: Night.soft;
+                            wrap: word-wrap;
+                            horizontal-alignment: left;
+                        }
+                    }
+
+                    if root.page == Page.sticks || root.page == Page.view-sticks: VerticalLayout {
+                        spacing: 12px;
+                        padding-bottom: 14px;
+                        for graph in root.page == Page.view-sticks && root.graphs.length == 1 ? root.graphs : []: Curve {
+                            title: graph.label;
+                            line: graph.line;
+                            marks: graph.marks;
+                            span: 255;
+                        }
+
+                        // Four that differ: two beside each other.
+                        if root.page == Page.view-sticks && root.graphs.length > 1: Rectangle {
+                            property <length> half: (self.width - 10px) / 2;
+                            height: ceil(root.graphs.length / 2) * (self.half + 40px) - 10px;
+                            for graph[i] in root.graphs: Curve {
+                                x: mod(i, 2) * (parent.half + 10px);
+                                y: floor(i / 2) * (parent.half + 40px);
+                                width: parent.half;
+                                title: graph.label;
+                                line: graph.line;
+                                marks: graph.marks;
+                                span: 255;
+                                small: true;
+                            }
+                        }
+
+                        if root.page == Page.sticks: Curve {
+                            title: "Stick response";
+                            line: root.curve;
+                            span: 220;
+                        }
+
+                        if root.page == Page.sticks: Box {
+                            HorizontalLayout {
+                                spacing: 8px;
+                                for key in root.keys: Word {
+                                    horizontal-stretch: 1;
+                                    text: key.text;
+                                    chosen: key.pressed;
+                                    activate => {
+                                        root.pick-key(key.id);
+                                    }
+                                }
+                            }
+
+                            for data[i] in root.sliders: Gauge {
+                                name: data.label;
+                                value: data.value;
+                                minimum: data.minimum;
+                                maximum: data.maximum;
+                                moved(value) => {
+                                    root.slide(i, value);
+                                }
+                            }
+                        }
+
+                        if root.page == Page.view-sticks && root.view-note != "": Locked {
+                            text: root.view-note;
+                        }
+
+                        Label {
+                            text: root.page == Page.sticks ? "The dashed line is the standard feel." : root.real-lines.length > 0 ? root.real-lines[0] : "";
+                            color: Night.soft;
+                            wrap: word-wrap;
+                            horizontal-alignment: left;
+                        }
+                    }
+
+                    for side in root.mode == 0 ? 2 : 0: VerticalLayout {
+                        for entry[i] in side == 0 ? root.left-entries : root.right-entries: Arrive {
+                            order: 2 + i + (side == 0 ? 0 : root.left-entries.length);
+                            line := Line {
+                                name: entry.name;
+                                value: entry.value;
+                                changed-value: entry.changed;
+                                small: entry.long;
+                                cap: entry.cap;
+                                sends-other: entry.sends-other;
+                                sent: entry.sent;
+                                open: entry.id == root.selected && root.page != Page.stored && !root.folded;
+                                spot: "line-" + entry.id;
+                                activate => {
+                                    root.folded = entry.id == root.selected && !root.folded;
+                                    root.pick-part(entry.id);
+                                    Nav.ask("line-" + entry.id);
+                                }
+
+                                if line.open: more := VerticalLayout {
+                                    property <int> place: i + (side == 0 ? 0 : root.left-entries.length);
+                                    // Without the room of the first line, which is not shown.
+                                    y: root.keys.length > 0 && root.real-lines.length > 0 ? -10px : 0px;
+                                    height: self.preferred-height;
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    padding-top: 12px;
+                                    padding-bottom: 14px;
+                                    spacing: 10px;
+                                    property <string> pointed;
+                                    init => {
+                                        line.inside = self.preferred-height + self.y;
+                                        panel.reveal(self.place, line.inside);
+                                    }
+                                    changed preferred-height => {
+                                        line.inside = self.preferred-height + self.y;
+                                        panel.reveal(self.place, line.inside);
+                                    }
+
+                                    // The first one repeats the value, unless there is nothing to choose.
+                                    for text[n] in root.real-lines: Rectangle {
+                                        if n > 0 || root.keys.length == 0: VerticalLayout {
+                                            Label {
+                                                text: text;
+                                                color: Night.text;
+                                                wrap: word-wrap;
+                                                horizontal-alignment: left;
+                                            }
+                                        }
+                                    }
+
+                                    if root.page == Page.remap || root.page == Page.trigger || root.page == Page.fixed || root.view-note != "": Label {
+                                        text: more.pointed != "" ? more.pointed
+                                            : root.page == Page.remap ? "Choose what it sends in games."
+                                            : root.page == Page.trigger ? "Triggers can't send another button. You can change how far they travel."
+                                            : root.page != Page.fixed ? root.view-note
+                                            : root.heading == "Share" ? "Changing this button comes later."
+                                            : "The controller always sends this button as itself.";
+                                        color: Night.soft;
+                                        wrap: word-wrap;
+                                        horizontal-alignment: left;
+                                    }
+
+                                    if root.page == Page.trigger: HorizontalLayout {
+                                        alignment: start;
+                                        Soft {
+                                            text: "Adjust triggers";
+                                            activate => {
+                                                root.open-triggers();
+                                                Nav.ask("mode-" + root.mode);
+                                            }
+                                        }
+                                    }
+
+                                    if root.keys.length > 0: Rectangle {
+                                        property <length> cell: (self.width - 24px) / 4;
+                                        property <int> last: root.keys.length - 1;
+                                        height: (ceil(self.last / 4) + 1) * 60px - 8px;
+                                        for key[k] in root.keys: Choice {
+                                            // The last one stands alone and says what it is.
+                                            x: k == parent.last ? 0px : mod(k, 4) * (parent.cell + 8px);
+                                            y: (k == parent.last ? ceil(parent.last / 4) : floor(k / 4)) * 60px;
+                                            width: k == parent.last ? parent.width : parent.cell;
+                                            word: k == parent.last ? key.text : "";
+                                            text: key.text;
+                                            cap: key.cap;
+                                            chosen: key.pressed;
+                                            changed hovered => {
+                                                more.pointed = self.hovered ? key.text : "";
+                                            }
+                                            activate => {
+                                                root.pick-key(key.id);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Label {
+                        text: root.footer;
+                        color: Night.dim;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        horizontal-alignment: left;
+                        height: self.preferred-height + 20px;
+                    }
+                }
+            }
+
+            // Lines that go on beyond an edge fade there.
+            Rectangle {
+                x: panel.x;
+                y: panel.y;
+                width: panel.width - 26px;
+                height: min(36px, -panel.content-y);
+                background: @linear-gradient(180deg, Night.ground, Night.ground.transparentize(1));
+            }
+            Rectangle {
+                x: panel.x;
+                y: panel.y + panel.height - self.height;
+                width: panel.width - 26px;
+                height: clamp(panel.content-height + panel.content-y - panel.height, 0px, 36px);
+                background: @linear-gradient(0deg, Night.ground, Night.ground.transparentize(1));
+            }
+
+            foot := VerticalLayout {
+                x: 24px;
+                y: parent.height - self.height - 22px - parent.bar-room;
+                width: root.stage-room - 48px;
+                height: self.preferred-height;
+                spacing: 12px;
+
+                if root.backups.length > 0 || root.backup-note != "": HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: min(root.stage-room - 48px, 470px);
+                        background: Night.card;
+                        border-radius: 18px;
+                        drop-shadow-color: #00000080;
+                        drop-shadow-blur: 28px;
+                        drop-shadow-offset-y: 12px;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            Label {
+                                text: root.backups.length > 0 ? "Choose a backup. It replaces your unsaved changes; the controller changes only when you save." : root.backup-note;
+                                wrap: word-wrap;
+                                horizontal-alignment: left;
+                            }
+
+                            for backup[i] in root.backups: Soft {
+                                text: backup;
+                                pad: 4px;
+                                scrolls: false;
+                                activate => {
+                                    root.restore(i);
+                                    Nav.ask("restore");
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Arrive {
+                    order: 5;
+                    FlexboxLayout {
+                        flex-wrap: wrap;
+                        spacing: 9px;
+                        if root.elite && root.mode == 0: Soft {
+                            text: root.back ? "Show front" : "Show paddles";
+                            spot: "flip";
+                            framed: true;
+                            scrolls: false;
+                            activate => {
+                                root.flip();
+                                // The line that had the focus may be on the other side.
+                                Nav.ask("flip");
+                            }
+                        }
+
+                        if root.can-reset: Soft {
+                            text: "Reset to normal";
+                            framed: true;
+                            scrolls: false;
+                            activate => {
+                                root.reset();
+                                root.back-to-work();
+                            }
+                        }
+
+                        if root.can-read-again: Soft {
+                            text: "Read again";
+                            framed: true;
+                            scrolls: false;
+                            activate => {
+                                root.read-again();
+                                root.back-to-work();
+                            }
+                        }
+
+                        if root.can-read-again && root.viewing: Soft {
+                            text: "Back up to file";
+                            framed: true;
+                            scrolls: false;
+                            activate => {
+                                root.back-up();
+                            }
+                        }
+
+                        if root.can-read-again && root.viewing: Soft {
+                            text: root.backups.length > 0 ? "Close the list" : "Restore a backup";
+                            framed: true;
+                            scrolls: false;
+                            spot: "restore";
+                            accessible-expandable: true;
+                            accessible-expanded: root.backups.length > 0;
+                            accessible-action-expand => {
+                                if (root.backups.length == 0) {
+                                    root.list-backups();
+                                }
+                            }
+                            activate => {
+                                root.list-backups();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Floats up when there is something to say; as high as its text.
+            float-bar := Rectangle {
+                x: 24px;
+                y: root.save-text != "" ? parent.height - self.height - 20px : parent.height + 30px;
+                width: parent.bar-wide ? parent.width - 48px : min(root.stage-room - 48px, 690px);
+                height: max(66px, bar-content.preferred-height);
+                border-radius: 18px;
+                background: Night.text;
+                drop-shadow-color: #00000090;
+                drop-shadow-blur: 30px;
+                drop-shadow-offset-y: 12px;
+                animate y {
+                    duration: Motion.calm ? 0ms : 420ms;
+                    easing: cubic-bezier(0.3, 1.25, 0.5, 1);
+                }
+
+                bar-content := HorizontalLayout {
+                    padding: 11px;
+                    padding-left: 22px;
+                    spacing: 10px;
+                    Label {
+                        text: root.save-text;
+                        color: Night.ground;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        horizontal-alignment: left;
+                    }
+
+                    if root.can-save: VerticalLayout {
+                        alignment: center;
+                        Soft {
+                            text: "Undo changes";
+                            on-light: true;
+                            framed: true;
+                            height: 44px;
+                            scrolls: false;
+                            activate => {
+                                root.undo();
+                                root.back-to-work();
+                            }
+                        }
+                    }
+
+                    if root.can-save: VerticalLayout {
+                        alignment: center;
+                        Strong {
+                            text: root.save-word;
+                            scrolls: false;
+                            activate => {
+                                root.save();
+                                root.back-to-work();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // As high as its text needs: an error must never be cut off.
+        if !root.night: save-bar := Rectangle {
+            // Narrow, the buttons go under the text, which keeps the width.
+            property <bool> stacked: root.width < 700px;
+            visible: root.save-text != "";
+            y: parent.height - self.height;
+            height: self.visible ? max(70px, bar-row.preferred-height) : 0px;
+            init => {
+                root.bar-height = self.height;
+            }
+            changed height => {
+                root.bar-height = self.height;
+            }
+            background: Theme.shell;
+            bar-row := VerticalLayout {
+                width: parent.width;
+                padding-left: 28px;
+                padding-right: 28px;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                alignment: center;
+                if save-bar.stacked: SaveWords {
+                    text: root.save-text;
+                }
+
+                HorizontalLayout {
+                padding-top: save-bar.stacked && root.can-save ? 10px : 0px;
+                alignment: save-bar.stacked ? start : stretch;
+                spacing: 14px;
+                if !save-bar.stacked: SaveWords {
+                    text: root.save-text;
+                    horizontal-stretch: 1;
+                }
+
+                if root.can-save: VerticalLayout {
+                    alignment: center;
+                    BarButton {
+                        text: "Undo changes";
+                        activate => {
+                            root.undo();
+                            root.back-to-work();
+                        }
+                    }
+                }
+
+                if root.can-save: VerticalLayout {
+                    alignment: center;
+                    BarButton {
+                        text: root.save-word;
+                        solid: true;
+                        activate => {
+                            root.save();
+                            root.back-to-work();
+                        }
+                    }
+                }
+                }
+            }
+        }
+    }
+
+    // What a screen reader says by itself. Not the live values of the Test
+    // page, the battery or a check that found nothing new.
+    Say {
+        text: root.save-text;
+        urgent: root.save-alarm;
+    }
+
+    Say {
+        text: root.backup-note;
+    }
+
+    Say {
+        text: root.terminal-note;
+    }
+
+    Say {
+        text: Speech.copied;
+    }
+
+    Timer {
+        interval: 2s;
+        running: Speech.copied != "";
+        triggered => {
+            Speech.copied = "";
+        }
+    }
+}

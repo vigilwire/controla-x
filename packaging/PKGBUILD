@@ -1,0 +1,42 @@
+# Local package: packs the programs that packaging/build.sh made. Run that, not makepkg.
+pkgname=controla-x
+pkgver=0.2.6
+pkgrel=1
+pkgdesc='Set up and test Xbox controllers (unofficial)'
+arch=('x86_64')
+license=('GPL-3.0-or-later' 'BSD-3-Clause' 'OFL-1.1')
+depends=('polkit' 'gcc-libs' 'glibc' 'fontconfig')
+conflicts=('xbok-control')
+options=('!strip' '!debug')
+
+package() {
+  local top="$startdir/.."
+  install -Dm755 "$top/target/package/release/controla-x" "$pkgdir/usr/bin/controla-x"
+  install -Dm755 "$top/target/package/release/controla-x-save" "$pkgdir/usr/lib/controla-x/controla-x-save"
+  install -Dm644 "$top/packaging/io.github.controla_x.policy" \
+    "$pkgdir/usr/share/polkit-1/actions/io.github.controla_x.policy"
+  install -Dm644 "$top/packaging/70-controla-x.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/70-controla-x.rules"
+  install -Dm644 "$top/packaging/controla-x.desktop" \
+    "$pkgdir/usr/share/applications/controla-x.desktop"
+  # The driver packages the health list offers: exactly one of each, so the
+  # pattern in its command finds just that file.
+  local name files
+  for name in controla-x-xone-dkms controla-x-xpadneo-dkms controla-x-xpadneo-rules; do
+    files=("$top"/target/drivers/"$name"-[0-9]*.pkg.tar.zst)
+    if [[ ${#files[@]} -ne 1 || ! -f ${files[0]} ]]; then
+      echo "need exactly one $name package in target/drivers/" >&2
+      return 1
+    fi
+    install -Dm644 "${files[0]}" "$pkgdir/usr/share/controla-x/drivers/${files[0]##*/}"
+  done
+  # Everything that is built into the program: the Rust libraries, the fonts
+  # and libwebp.
+  install -Dm644 "$top/LICENSE" "$pkgdir/usr/share/licenses/controla-x/LICENSE"
+  install -Dm644 "$top/target/package/THIRD-PARTY.txt" \
+    "$pkgdir/usr/share/licenses/controla-x/THIRD-PARTY.txt"
+  install -Dm644 "$top/crates/app/fonts/OFL.txt" \
+    "$pkgdir/usr/share/licenses/controla-x/LICENSE.Barlow-fonts"
+  install -Dm644 "$top/packaging/LICENSE.libwebp" \
+    "$pkgdir/usr/share/licenses/controla-x/LICENSE.libwebp"
+}

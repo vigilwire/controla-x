@@ -1,0 +1,42 @@
+# xone 0.6.2 (pinned) + the Controla-X patches, for the Xbox wireless adapter and the cable.
+# The patches live in driver/; packaging/drivers/build.sh copies them in beside this file.
+pkgname=controla-x-xone-dkms
+pkgver=0.6.2.cx1
+pkgrel=1
+pkgdesc='xone 0.6.2 with an Elite 2 profile-reset fix, charging state, profile reading and writing, PC settings for the Series X, stick correction, drop logging'
+url='https://github.com/dlundqvist/xone'
+license=('GPL-2.0-or-later')
+arch=('any')
+depends=('dkms' 'xone-dongle-firmware')
+makedepends=('git')
+provides=('xone-dkms')
+conflicts=('xone-dkms' 'xone-dkms-git')
+_commit=c00e1622c9226cca94fef2a7e8b8d7cde814d61e
+source=("xone::git+$url.git#commit=$_commit" 'xone-elite2-profile.patch' 'xone-charging.patch' 'xone-profiles.patch' 'xone-write.patch' 'xone-pc-settings.patch' 'xone-sticks.patch')
+sha256sums=('SKIP' '355a6a6aba7c0015d5550ce9eeab05c5e18724dc062814ac194753a606e33c11'
+            '365559e2a50ac9415af6dd4f9094e45a40b6276e717ec4fda9cb6ff2e99bb7d9'
+            '612e9657817d4232af95c617129d725a17e241f6dfd168a9a258e45b2d631e29'
+            'a823fb3ac64895a02779bc007686771d984a91955faa12d82861deeb794b681a'
+            '1df0384827c9f1e6d614a0b87872a6c7ab993b2836d695532563594141e08053'
+            'adf271f4d96f234d3e295c63ae2c6be3f162267a48c491a32f0c44fa8dec2d3f')
+
+prepare() {
+  cd xone
+  # First: the Elite 2 no longer falls back to profile 1 on every connect.
+  git apply ../xone-elite2-profile.patch
+  git apply ../xone-charging.patch
+  git apply ../xone-profiles.patch
+  git apply ../xone-write.patch
+  git apply ../xone-pc-settings.patch
+  git apply ../xone-sticks.patch
+}
+
+package() {
+  local d="$pkgdir/usr/src/xone-$pkgver"
+  mkdir -p "$d"
+  cp -r xone/* "$d/"
+  find "$d" -type f \( -name dkms.conf -o -name '*.c' \) -exec sed -i "s/#VERSION#/$pkgver/" {} +
+  # Since 0.6.2 xpad is no longer blacklisted, xone only loads before it
+  # (softdep). The file keeps its old name so that an update replaces it.
+  install -Dm644 xone/install/modprobe.conf "$pkgdir/usr/lib/modprobe.d/xone-blacklist.conf"
+}

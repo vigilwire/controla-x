@@ -1,0 +1,32 @@
+# The udev rules and modprobe options of xpadneo 0.10.6, for systems without
+# Omarchy's "xpadneo" package (Arch and the AUR have none). Same files, same paths.
+pkgname=controla-x-xpadneo-rules
+pkgver=0.10.6.cx1
+pkgrel=1
+pkgdesc='xpadneo 0.10.6 udev rules and modprobe options for Xbox controllers over Bluetooth (the XBOX Nano over USB too)'
+url='https://github.com/atar-axis/xpadneo'
+license=('GPL-2.0-only' 'GPL-3.0-or-later')
+arch=('any')
+depends=('bluez')
+makedepends=('git')
+# Stands in for Omarchy's "xpadneo", which controla-x-xpadneo-dkms depends on.
+provides=('xpadneo')
+conflicts=('xpadneo')
+# v0.10.6. The whole commit, not the tag: a tag can be moved.
+_commit=c7cb7f771350324716a795a1f3d3e5f17cfff824
+source=("xpadneo::git+$url.git#commit=$_commit")
+sha256sums=('SKIP')
+
+prepare() {
+  cd xpadneo
+  [[ $(git rev-parse HEAD) == "$_commit" ]]
+}
+
+package() {
+  cd xpadneo
+  install -Dm644 hid-xpadneo/etc-udev-rules.d/60-xpadneo.rules hid-xpadneo/etc-udev-rules.d/70-xpadneo-disable-hidraw.rules \
+    -t "$pkgdir/usr/lib/udev/rules.d/"
+  install -Dm644 hid-xpadneo/etc-modprobe.d/xpadneo.conf -t "$pkgdir/usr/lib/modprobe.d/"
+  # Licenses where Omarchy's xpadneo puts them.
+  install -Dm644 LICENSE.md LICENSES/* -t "$pkgdir/usr/share/licenses/xpadneo/"
+}

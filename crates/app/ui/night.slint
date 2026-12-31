@@ -1,0 +1,1374 @@
+// The Buttons page: the controller on a dark stage, its settings beside it.
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Label, Btn, Motion, CapData, Track, Nav } from "widgets.slint";
+import { KeyData, SpotData, TrailPart, MeterData } from "pages.slint";
+
+export global Night {
+    // The stage picture ends in the same color (GROUND in stage.rs).
+    out property <color> ground: #0b2128;
+    out property <color> card: #15323b;
+    out property <color> key: #1c3b45;
+    out property <color> key-hover: #2b5361;
+    out property <color> line: #35505a;
+    out property <color> edge: #7f9aa3;
+    out property <color> soft: #c4d5d9;
+    out property <color> dim: #93aab1;
+    out property <color> text: #f4f9fa;
+    // Of every box: lit from above like the controller, a little darker below.
+    out property <brush> box: @linear-gradient(180deg, #1b3d48 0%, #14313b 100%);
+    out property <brush> box-hover: @linear-gradient(180deg, #25505d 0%, #1b414d 100%);
+    out property <brush> box-open: @linear-gradient(180deg, #1f4551 0%, #112a33 100%);
+    out property <color> rim: #30525e;
+    // From one line of the list to the next, and the height of its box.
+    out property <length> step: 58px;
+    out property <length> row-height: 50px;
+}
+
+// Fades and glides in, a little later for each next one.
+export component Arrive inherits Rectangle {
+    in property <int> order;
+    property <bool> here;
+    init => {
+        self.here = Motion.calm || Motion.entered;
+    }
+    preferred-height: inner.preferred-height;
+    min-height: inner.min-height;
+    opacity: here ? 1 : 0;
+    animate opacity {
+        duration: Motion.calm ? 0ms : 380ms;
+        delay: Motion.calm ? 0ms : min(root.order, 9) * 40ms;
+        easing: ease-out;
+    }
+    Timer {
+        interval: 16ms;
+        running: !root.here;
+        triggered => {
+            root.here = true;
+        }
+    }
+
+    inner := VerticalLayout {
+        y: root.here ? 0px : 20px;
+        width: root.width;
+        animate y {
+            duration: Motion.calm ? 0ms : 480ms;
+            delay: Motion.calm ? 0ms : min(root.order, 9) * 40ms;
+            easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+        }
+        @children
+    }
+}
+
+// Lifts under the pointer and gives when pressed. Only its face moves, so the
+// place to click stays where it is.
+export component Soft inherits Btn {
+    in property <string> text;
+    in property <bool> framed;
+    // On the light save bar.
+    in property <bool> on-light;
+    in property <length> size: 16px;
+    in property <length> pad: 14px;
+    property <length> give: self.held ? 2px : 0px;
+    label: text;
+    height: 40px;
+    min-width: max(40px, words.preferred-width + 2 * pad);
+    border-radius: 11px;
+    // A white ring would not show on the light bar.
+    ring: on-light ? Night.ground : Theme.text;
+    ring-gap: on-light ? 2px : 0px;
+    ring-radius: on-light ? 15px : 9px;
+
+    Rectangle {
+        x: root.give;
+        y: root.held ? 1px : root.hovered ? -3px : 0px;
+        width: parent.width - 2 * root.give;
+        height: parent.height - root.give;
+        border-radius: 11px;
+        border-width: root.on-light ? 1.5px : 1px;
+        border-color: root.on-light ? Night.ground : root.hovered || root.framed ? Night.edge : Night.rim;
+        background: root.on-light ? (root.hovered ? #dbe6e9 : Night.text)
+            : root.hovered ? Night.box-hover : Night.box;
+        drop-shadow-color: #00000070;
+        drop-shadow-blur: root.hovered && !root.held ? 14px : 0px;
+        drop-shadow-offset-y: root.hovered && !root.held ? 7px : 0px;
+        animate x, y, width, height {
+            duration: Motion.calm ? 0ms : root.held ? 70ms : 240ms;
+            easing: cubic-bezier(0.34, 1.5, 0.5, 1);
+        }
+        animate drop-shadow-blur, drop-shadow-offset-y {
+            duration: Motion.calm ? 0ms : 180ms;
+            easing: ease-out;
+        }
+
+        words := Label {
+            width: parent.width;
+            height: parent.height;
+            text: root.text;
+            font-size: root.size;
+            color: root.on-light ? Night.ground : Night.text;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// Dark, for the save bar.
+export component Strong inherits Btn {
+    in property <string> text;
+    label: text;
+    height: 44px;
+    min-width: words.preferred-width + 40px;
+    border-radius: 11px;
+    // Dark on the light bar, and apart from the dark button.
+    ring: Night.ground;
+    ring-gap: 2px;
+    ring-radius: 15px;
+    Rectangle {
+        y: root.held ? 1px : root.hovered ? -3px : 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: 11px;
+        background: root.hovered ? #1d4350 : Night.ground;
+        drop-shadow-color: #00000060;
+        drop-shadow-blur: root.hovered && !root.held ? 12px : 0px;
+        drop-shadow-offset-y: root.hovered && !root.held ? 6px : 0px;
+        animate y {
+            duration: Motion.calm ? 0ms : root.held ? 70ms : 240ms;
+            easing: cubic-bezier(0.34, 1.5, 0.5, 1);
+        }
+        animate background, drop-shadow-blur, drop-shadow-offset-y {
+            duration: Motion.calm ? 0ms : 180ms;
+        }
+
+        words := Label {
+            width: parent.width;
+            height: parent.height;
+            text: root.text;
+            color: Night.text;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// The button itself, with its letters.
+export component Cap inherits Rectangle {
+    in property <CapData> data;
+    width: self.data.picture.width * 1phx;
+    height: self.data.picture.height * 1phx;
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.data.picture;
+        image-fit: fill;
+    }
+
+    if root.data.mark != "": Label {
+        y: 0;
+        width: parent.width;
+        height: parent.height - 1px;
+        text: root.data.mark;
+        font-size: root.data.mark.character-count > 1 ? 14px : 18px;
+        font-weight: 600;
+        color: root.data.ink;
+        horizontal-alignment: center;
+    }
+}
+
+// The box everything stands in. It lifts under the pointer and gives when
+// pressed; what can be clicked stays in its place.
+component Face inherits Rectangle {
+    in property <bool> hovered;
+    in property <bool> held;
+    in property <bool> chosen;
+    x: 0;
+    y: held ? 1px : hovered ? -2px : 0px;
+    border-radius: 14px;
+    border-width: chosen ? 2px : 1px;
+    border-color: chosen ? Night.text : hovered ? Night.edge : Night.rim;
+    background: chosen ? Night.box-open : hovered ? Night.box-hover : Night.box;
+    drop-shadow-color: #00000070;
+    drop-shadow-blur: hovered && !held ? 14px : 0px;
+    drop-shadow-offset-y: hovered && !held ? 6px : 0px;
+    animate y {
+        duration: Motion.calm ? 0ms : root.held ? 70ms : 240ms;
+        easing: cubic-bezier(0.34, 1.5, 0.5, 1);
+    }
+    animate border-color, drop-shadow-blur, drop-shadow-offset-y {
+        duration: Motion.calm ? 0ms : 180ms;
+        easing: ease-out;
+    }
+}
+
+// One of the buttons to choose from.
+export component Choice inherits Btn {
+    in property <string> text;
+    // Shown beside the picture.
+    in property <string> word;
+    in property <CapData> cap;
+    in property <bool> chosen;
+    label: text + (chosen ? ", selected" : "");
+    height: 52px;
+    border-radius: 14px;
+    Face {
+        height: parent.height;
+        hovered: root.hovered;
+        held: root.held;
+        chosen: root.chosen;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Cap {
+                    data: root.cap;
+                }
+            }
+
+            if root.word != "": Label {
+                text: root.word;
+                color: Night.text;
+                font-size: 17px;
+                font-weight: root.chosen ? 600 : 500;
+            }
+        }
+    }
+}
+
+// A profile: its number, and which of the controller's three lights is on.
+export component Numeral inherits Btn {
+    in property <int> number;
+    // Instead of the number.
+    in property <string> word;
+    in property <string> caption;
+    in property <bool> lights;
+    in property <bool> chosen;
+    // For a window with little height.
+    in property <bool> flat;
+    min-width: max(64px, small.preferred-width + 12px);
+    preferred-width: 90px;
+    height: flat ? 62px : 92px;
+    border-radius: 14px;
+
+    Face {
+        height: parent.height;
+        hovered: root.hovered && !root.chosen;
+        held: root.held;
+        chosen: root.chosen;
+
+        Label {
+            y: root.flat ? 4px : root.lights ? 18px : 10px;
+            width: parent.width;
+            height: root.flat ? 32px : 44px;
+            text: root.word != "" ? root.word : root.number;
+            font-size: root.word != "" ? (root.flat ? 18px : 22px) : root.flat ? 28px : 40px;
+            font-weight: 600;
+            color: root.chosen || root.hovered ? Night.text : Night.soft;
+            horizontal-alignment: center;
+        }
+
+        if root.lights && !root.flat: HorizontalLayout {
+            y: 12px;
+            height: 5px;
+            alignment: center;
+            spacing: 4px;
+            for light in 3: Rectangle {
+                width: 13px;
+                border-radius: 2.5px;
+                background: light + 1 == root.number ? Night.text : #0a1c22;
+                border-width: light + 1 == root.number ? 0px : 1px;
+                border-color: Night.edge;
+            }
+        }
+
+        small := Label {
+            y: parent.height - self.height - (root.flat ? 5px : 9px);
+            width: parent.width;
+            height: 20px;
+            text: root.caption;
+            font-size: 14px;
+            font-weight: root.chosen ? 600 : 500;
+            color: root.chosen ? Night.text : Night.soft;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// A button of the controller in its box, and what it sends. The chosen one
+// opens and shows its children below.
+export component Line inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    in property <bool> changed-value;
+    in property <bool> small;
+    in property <CapData> cap;
+    in property <bool> sends-other;
+    in property <CapData> sent;
+    in property <bool> open;
+    // The `spot` of its head.
+    in property <string> spot;
+    in-out property <length> inside;
+    callback activate;
+    height: Night.step + (open ? inside : 0px);
+    animate height {
+        duration: Motion.calm ? 0ms : 200ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    Face {
+        height: root.height - (Night.step - Night.row-height);
+        hovered: head.hovered && !root.open;
+        held: head.held && !root.open;
+        chosen: root.open;
+
+        // The button, all in one line.
+        Rectangle {
+            x: 10px;
+            y: 0;
+            width: 54px;
+            height: Night.row-height;
+            Cap {
+                data: root.cap;
+            }
+        }
+
+        Label {
+            x: 76px;
+            y: 0;
+            height: Night.row-height;
+            width: self.preferred-width;
+            text: root.name;
+            font-size: 18px;
+            font-weight: root.open ? 600 : 500;
+            color: Night.text;
+        }
+
+        HorizontalLayout {
+            x: parent.width - self.width - 14px;
+            y: 0;
+            width: self.preferred-width;
+            height: Night.row-height;
+            spacing: 10px;
+            Label {
+                // "now" says it is changed.
+                text: !root.sends-other ? root.value
+                    : root.width < 340px ? (root.changed-value ? "now" : "")
+                    : root.changed-value ? "now sends" : "sends";
+                font-size: root.sends-other || root.small ? 14px : 16px;
+                font-weight: root.changed-value ? 600 : 500;
+                color: root.changed-value ? Night.text : Night.soft;
+                horizontal-alignment: right;
+            }
+
+            if root.sends-other: VerticalLayout {
+                alignment: center;
+                Cap {
+                    data: root.sent;
+                }
+            }
+        }
+
+        if root.open: Rectangle {
+            x: 14px;
+            y: Night.row-height - 1px;
+            width: parent.width - 28px;
+            height: 1px;
+            background: Night.line;
+        }
+
+        Rectangle {
+            y: Night.row-height;
+            width: parent.width;
+            height: max(0px, parent.height - Night.row-height);
+            clip: true;
+            @children
+        }
+    }
+
+    head := Btn {
+        y: 0;
+        height: Night.row-height;
+        border-radius: 14px;
+        // "now" says it is changed, as on the screen.
+        // Said in the name too: on Linux the toolkit does not pass on that a
+        // button is expanded.
+        label: (root.value == "" ? root.name : root.name + (root.changed-value ? " now sends " : " sends ") + root.value) + (root.open ? ", open" : "");
+        spot: root.spot;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-expand => {
+            if (!root.open) {
+                root.activate();
+            }
+        }
+        activate => {
+            root.activate();
+        }
+    }
+}
+
+// The pull of a trigger from released to all the way: it rises to full power
+// where the knob is. That place is the setting.
+export component Travel inherits Rectangle {
+    in property <string> name;
+    in property <int> value;
+    in property <int> minimum;
+    in property <int> maximum;
+    in property <bool> enabled: true;
+    callback moved(int);
+    height: 212px;
+
+    Rectangle {
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: Night.rim;
+        background: Night.box;
+    }
+
+    Label {
+        x: 16px;
+        y: 14px;
+        height: 30px;
+        width: self.preferred-width;
+        text: root.name;
+        font-size: 20px;
+        font-weight: 600;
+        color: Night.text;
+    }
+
+    Label {
+        x: parent.width - self.width - 16px;
+        y: 14px;
+        height: 30px;
+        width: self.preferred-width;
+        text: root.value + "%";
+        font-size: 34px;
+        font-weight: 600;
+        color: Night.text;
+    }
+
+    track := Track {
+        x: 16px;
+        y: 60px;
+        width: parent.width - 32px;
+        height: 64px;
+        knob: 34px;
+        ring-radius: 16px;
+        enabled: root.enabled;
+        label: root.name;
+        value: root.value;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        moved(value) => {
+            root.moved(value);
+        }
+
+        property <float> w: self.width / 1px;
+        property <float> full: (self.knob / 2 + self.share * (self.width - self.knob)) / 1px;
+
+        Rectangle {
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Night.rim;
+            background: #0a1c22;
+        }
+
+        // Full at 100%, and as short as the pull.
+        Rectangle {
+            x: 0;
+            width: track.full * 1px;
+            border-radius: 12px;
+            background: @linear-gradient(180deg, #d9e6e9 0%, #8fa9b1 100%);
+        }
+
+        Rectangle {
+            x: track.full * 1px - 2px;
+            y: -6px;
+            width: 4px;
+            height: parent.height + 12px;
+            border-radius: 2px;
+            background: Night.text;
+        }
+
+        // The knob is a button like those of the controller.
+        if root.enabled: Rectangle {
+            x: track.full * 1px - self.width / 2;
+            y: (parent.height - self.height) / 2;
+            width: track.held ? 32px : 34px;
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: #aab6ba;
+            background: #111418;
+            drop-shadow-color: #000000a0;
+            drop-shadow-blur: 8px;
+            drop-shadow-offset-y: 3px;
+            Rectangle {
+                y: 5px;
+                width: 16px;
+                height: 6px;
+                border-radius: 3px;
+                background: @linear-gradient(180deg, #d5dde0, #59636a);
+            }
+        }
+    }
+
+    Label {
+        x: 16px;
+        y: 134px;
+        width: self.preferred-width;
+        height: 20px;
+        text: "Short pull";
+        font-size: 15px;
+        color: Night.soft;
+    }
+
+    Label {
+        x: parent.width - self.width - 16px;
+        y: 134px;
+        width: self.preferred-width;
+        height: 20px;
+        text: "Long pull";
+        font-size: 15px;
+        color: Night.soft;
+    }
+
+    Label {
+        x: 16px;
+        y: 166px;
+        width: parent.width - 32px - (full.visible ? full.width + 8px : 0px);
+        height: 28px;
+        text: root.value >= 100 ? "Smooth over the whole pull."
+            : root.value <= 1 ? "Works like an on/off button."
+            : "Full power at " + root.value + "%.";
+        color: Night.text;
+        horizontal-alignment: left;
+        overflow: elide;
+    }
+
+    full := Soft {
+        x: parent.width - self.width - 14px;
+        y: 160px;
+        width: self.min-width;
+        height: 38px;
+        size: 15px;
+        text: "Set to 100%";
+        visible: root.enabled && root.value < root.maximum;
+        activate => {
+            // It goes, and the focus stays here.
+            if (self.focused) {
+                track.focus();
+            }
+            root.moved(root.maximum);
+        }
+    }
+}
+
+// Says that something cannot be changed, with a lock.
+export component Locked inherits Rectangle {
+    in property <string> text;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Night.edge;
+    background: Night.box;
+    HorizontalLayout {
+        padding: 14px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 18px;
+                height: 21px;
+                viewbox-width: 18;
+                viewbox-height: 21;
+                commands: "M2 9H16V19H2ZM5 9V6Q5 2 9 2Q13 2 13 6V9";
+                stroke: Night.text;
+                stroke-width: 2px;
+            }
+        }
+
+        Label {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Night.text;
+            wrap: word-wrap;
+            horizontal-alignment: left;
+        }
+    }
+}
+
+// What belongs together, in a box like all others.
+export component Box inherits Rectangle {
+    in property <length> spacing: 12px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Night.rim;
+    background: Night.box;
+    VerticalLayout {
+        padding: 16px;
+        spacing: root.spacing;
+        @children
+    }
+}
+
+// One of a few words to choose from.
+export component Word inherits Btn {
+    in property <string> text;
+    in property <bool> chosen;
+    label: text + (chosen ? ", selected" : "");
+    height: 44px;
+    min-width: words.preferred-width + 20px;
+    preferred-width: 90px;
+    border-radius: 14px;
+    Face {
+        height: parent.height;
+        hovered: root.hovered && !root.chosen;
+        held: root.held;
+        chosen: root.chosen;
+        words := Label {
+            width: parent.width;
+            height: parent.height;
+            text: root.text;
+            color: root.chosen ? Night.text : Night.soft;
+            font-weight: root.chosen ? 600 : 500;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// A value on one line: name, track with a round button, percent.
+export component Gauge inherits HorizontalLayout {
+    in property <string> name;
+    in property <int> value;
+    in property <int> minimum;
+    in property <int> maximum: 100;
+    in property <bool> enabled: true;
+    // Wide enough for the longest name beside it.
+    in property <length> names: 100px;
+    callback moved(int);
+    height: 34px;
+    spacing: 12px;
+    Label {
+        width: root.names;
+        text: root.name;
+        font-size: 15px;
+        color: Night.text;
+        wrap: word-wrap;
+        horizontal-alignment: left;
+    }
+
+    track := Track {
+        horizontal-stretch: 1;
+        knob: 24px;
+        ring-radius: 12px;
+        enabled: root.enabled;
+        label: root.name;
+        value: root.value;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        moved(value) => {
+            root.moved(value);
+        }
+
+        property <length> at: self.knob / 2 + self.share * (self.width - self.knob);
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: 9px;
+            border-radius: 4.5px;
+            border-width: 1px;
+            border-color: Night.rim;
+            background: #0a1c22;
+        }
+
+        Rectangle {
+            x: 0;
+            y: (parent.height - self.height) / 2;
+            width: root.enabled ? track.at : track.share * track.width;
+            height: 9px;
+            border-radius: 4.5px;
+            background: Night.soft;
+        }
+
+        if root.enabled: Rectangle {
+            x: track.at - self.width / 2;
+            y: (parent.height - self.height) / 2;
+            width: track.held ? 22px : 24px;
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: #aab6ba;
+            background: #111418;
+            drop-shadow-color: #000000a0;
+            drop-shadow-blur: 6px;
+            drop-shadow-offset-y: 2px;
+            Rectangle {
+                y: 4px;
+                width: 11px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: @linear-gradient(180deg, #d5dde0, #59636a);
+            }
+        }
+    }
+
+    Label {
+        width: 46px;
+        text: root.value + "%";
+        font-size: 16px;
+        font-weight: 600;
+        color: Night.text;
+        horizontal-alignment: right;
+    }
+}
+
+// What the game gets (upward) for how far a stick is pushed.
+export component Curve inherits Rectangle {
+    in property <string> title;
+    // Paths on a square of `span`.
+    in property <string> line;
+    in property <string> marks;
+    in property <float> span: 255;
+    in property <bool> small;
+    property <length> inset: small ? 12px : 16px;
+    property <length> side: root.width - 2 * inset;
+    height: side + (small ? 54px : 104px);
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Night.rim;
+    background: Night.box;
+
+    Label {
+        x: small ? 12px : 16px;
+        y: small ? 8px : 12px;
+        width: self.preferred-width;
+        height: small ? 26px : 32px;
+        text: root.title;
+        font-size: small ? 15px : 20px;
+        font-weight: 600;
+        color: Night.text;
+    }
+
+    plot := Rectangle {
+        x: root.inset;
+        y: small ? 40px : 70px;
+        width: root.side;
+        height: root.side;
+        border-width: 1px;
+        border-color: Night.rim;
+        background: #0a1c2266;
+        for i in small ? 1 : 3: Rectangle {
+            x: (i + 1) * parent.width / (small ? 2 : 4);
+            width: 1px;
+            background: Night.rim;
+        }
+        for i in small ? 1 : 3: Rectangle {
+            y: (i + 1) * parent.height / (small ? 2 : 4);
+            height: 1px;
+            background: Night.rim;
+        }
+
+        // Straight: the game gets what is pushed.
+        for i in 16: Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: "M" + (i + 0.2) + " " + (15.8 - i) + "L" + (i + 0.75) + " " + (15.25 - i);
+            stroke: Night.edge;
+            stroke-width: 1.5px;
+        }
+
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: root.span;
+            viewbox-height: root.span;
+            commands: root.line;
+            stroke: Night.text;
+            stroke-width: small ? 3px : 4px;
+        }
+
+        if root.marks != "": Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: root.span;
+            viewbox-height: root.span;
+            commands: root.marks;
+            fill: Night.ground;
+            stroke: Night.text;
+            stroke-width: small ? 2px : 3px;
+        }
+    }
+
+    if !small: Label {
+        x: plot.x;
+        y: plot.y + plot.height + 4px;
+        width: plot.width;
+        height: 22px;
+        text: "How far you push";
+        font-size: 14px;
+        color: Night.soft;
+        horizontal-alignment: right;
+    }
+
+    if !small: Label {
+        x: plot.x;
+        y: 46px;
+        width: plot.width;
+        height: 22px;
+        text: "What the game gets";
+        font-size: 14px;
+        color: Night.soft;
+        horizontal-alignment: left;
+    }
+}
+
+// A color of the light, like a small glass lamp, with its name: never by
+// color alone.
+export component Glass inherits Btn {
+    in property <string> text;
+    in property <color> tint;
+    in property <bool> chosen;
+    label: text + (chosen ? ", selected" : "");
+    height: 58px;
+    ring := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        width: 40px;
+        height: 40px;
+        border-radius: 20px;
+        border-width: root.chosen ? 2px : root.hovered ? 1px : 0px;
+        border-color: root.chosen ? Night.text : Night.edge;
+        lamp := Rectangle {
+            property <length> size: root.held ? 28px : 32px;
+            width: self.size;
+            height: self.size;
+            border-radius: self.size / 2;
+            background: @radial-gradient(circle, root.tint 0%, root.tint 55%, root.tint.darker(45%) 100%);
+            animate size {
+                duration: Motion.calm ? 0ms : 120ms;
+            }
+            Rectangle {
+                y: 2px;
+                width: parent.width * 0.68;
+                height: parent.height * 0.4;
+                border-radius: self.height / 2;
+                background: @linear-gradient(180deg, #ffffffb0 0%, #ffffff10 100%);
+            }
+        }
+    }
+
+    Label {
+        y: 41px;
+        width: parent.width;
+        height: 17px;
+        text: root.text;
+        font-size: 13px;
+        font-weight: root.chosen ? 700 : 500;
+        color: root.chosen ? Night.text : Night.soft;
+        horizontal-alignment: center;
+    }
+}
+
+// What is held now. Two with their names; more as buttons only, so that they
+// stay on one line and nothing below moves.
+export component Pressed inherits Box {
+    in property <[KeyData]> held;
+    // The names fit too: about 10 pixels a letter, and the buttons.
+    property <bool> named: held.length == 1 || (held.length == 2 && root.width > 180px + (held[0].text.character-count + held[1].text.character-count) * 10px);
+    spacing: 6px;
+    Label {
+        text: "Pressed now";
+        font-size: 15px;
+        color: Night.soft;
+        horizontal-alignment: left;
+    }
+
+    HorizontalLayout {
+        property <int> room: floor((root.width - 32px) / 56px);
+        height: 42px;
+        alignment: start;
+        if root.held.length == 0: Label {
+            text: "Nothing pressed";
+            color: Night.soft;
+            font-size: 18px;
+        }
+
+        for key[i] in root.held: HorizontalLayout {
+            property <bool> shown: root.named || i < room - (root.held.length > room ? 1 : 0);
+            padding-right: shown ? (root.named ? 20px : 8px) : 0px;
+            spacing: shown ? 8px : 0px;
+            if key.cap.picture.width > 0 && shown: VerticalLayout {
+                alignment: center;
+                Cap {
+                    data: key.cap;
+                }
+            }
+
+            if root.named || (key.cap.picture.width == 0 && shown): Label {
+                text: key.text;
+                font-size: root.named ? 19px : 15px;
+                font-weight: 600;
+                color: Night.text;
+            }
+        }
+
+        if root.held.length > room: Label {
+            text: "+" + (root.held.length - room + 1);
+            color: Night.soft;
+        }
+    }
+}
+
+// Where a stick is.
+export component Thumb inherits Rectangle {
+    in property <string> name;
+    in property <string> text;
+    in property <float> at-x;
+    in property <float> at-y;
+    property <length> size: min(124px, root.width - 28px);
+    height: size + 92px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Night.rim;
+    background: Night.box;
+    Label {
+        y: 12px;
+        width: parent.width;
+        height: 26px;
+        text: root.name;
+        font-size: 17px;
+        font-weight: 600;
+        color: Night.text;
+        horizontal-alignment: center;
+    }
+
+    Rectangle {
+        y: 46px;
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        border-width: 1px;
+        border-color: Night.edge;
+        background: #0a1c22;
+        Rectangle {
+            width: 1px;
+            background: Night.line;
+        }
+        Rectangle {
+            height: 1px;
+            background: Night.line;
+        }
+        Rectangle {
+            property <length> way: (parent.width - self.width) / 2 - 2px;
+            x: (parent.width - self.width) / 2 + root.at-x * self.way;
+            y: (parent.height - self.height) / 2 + root.at-y * self.way;
+            width: 40px;
+            height: 40px;
+            border-radius: 20px;
+            border-width: 2px;
+            border-color: #aab6ba;
+            background: #111418;
+            Rectangle {
+                y: 5px;
+                width: 24px;
+                height: 12px;
+                border-radius: 6px;
+                background: @linear-gradient(180deg, #d5dde0c0 0%, #59636a20 100%);
+            }
+        }
+    }
+
+    Label {
+        y: root.size + 54px;
+        width: parent.width;
+        height: 28px;
+        text: root.text;
+        font-size: root.width < 170px ? 13px : 15px;
+        color: Night.soft;
+        horizontal-alignment: center;
+    }
+}
+
+// The stick test of one stick: the live dot with its trail, the edge as a
+// ring that fills where the stick reached, and its numbers below.
+// "Ignore small moves" of one stick: the name above, the track below.
+component Zone inherits VerticalLayout {
+    // Which stick, for the screen reader: both have one.
+    in property <string> stick;
+    in property <int> value;
+    in property <bool> enabled: true;
+    callback moved(int);
+    spacing: 2px;
+    Label {
+        text: "Ignore small moves";
+        font-size: 14px;
+        color: Night.soft;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        height: 30px;
+        track := Track {
+            horizontal-stretch: 1;
+            knob: 22px;
+            ring-radius: 11px;
+            enabled: root.enabled;
+            label: "Ignore small moves, " + root.stick;
+            value: root.value;
+            minimum: 0;
+            maximum: 30;
+            moved(value) => {
+                root.moved(value);
+            }
+
+            property <length> at: self.knob / 2 + self.share * (self.width - self.knob);
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 8px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: Night.rim;
+                background: #0a1c22;
+            }
+
+            Rectangle {
+                x: 0;
+                y: (parent.height - self.height) / 2;
+                width: track.at;
+                height: 8px;
+                border-radius: 4px;
+                background: Night.soft;
+            }
+
+            Rectangle {
+                x: track.at - self.width / 2;
+                y: (parent.height - self.height) / 2;
+                width: track.held ? 20px : 22px;
+                height: self.width;
+                border-radius: self.width / 2;
+                border-width: 2px;
+                border-color: #aab6ba;
+                background: #111418;
+            }
+        }
+
+        Label {
+            width: 40px;
+            text: root.value + "%";
+            font-size: 15px;
+            font-weight: 600;
+            color: Night.text;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component StickMeter inherits Rectangle {
+    in property <string> name;
+    in property <SpotData> spot;
+    in property <[TrailPart]> trail;
+    in property <MeterData> data;
+    in property <bool> enabled: true;
+    callback zone(int);
+    callback compare(bool);
+    callback as-is;
+    // The ring lies at 94 of 100 from the middle.
+    property <length> size: max(80px, min(230px, root.width - 24px));
+    property <length> way: root.size / 2 * 0.94;
+    height: root.size + 66px + texts.preferred-height;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Night.rim;
+    background: Night.box;
+    Label {
+        y: 12px;
+        width: parent.width;
+        height: 26px;
+        text: root.name;
+        font-size: 17px;
+        font-weight: 600;
+        color: Night.text;
+        horizontal-alignment: center;
+    }
+
+    Rectangle {
+        y: 46px;
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        background: #0a1c22;
+        // A faint cross in the middle.
+        Rectangle {
+            width: 1px;
+            height: 30%;
+            background: Night.line;
+        }
+
+        Rectangle {
+            width: 30%;
+            height: 1px;
+            background: Night.line;
+        }
+
+        // What is ignored around the middle.
+        if root.data.zone > 0: Rectangle {
+            width: root.way * 2 * root.data.zone;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: #6fd6a828;
+            border-width: 1px;
+            border-color: #6fd6a870;
+        }
+
+        // The whole edge, faint; where it was reached, filled.
+        Rectangle {
+            width: root.way * 2 + 2px;
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 1px;
+            border-color: Night.line;
+        }
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-x: -100;
+            viewbox-y: -100;
+            viewbox-width: 200;
+            viewbox-height: 200;
+            commands: root.data.ring;
+            stroke: #6fd6a8;
+            stroke-width: 4px;
+        }
+
+        for part in root.trail: Path {
+            width: 100%;
+            height: 100%;
+            viewbox-x: -100;
+            viewbox-y: -100;
+            viewbox-width: 200;
+            viewbox-height: 200;
+            commands: part.commands;
+            stroke: Night.text;
+            stroke-width: 3px;
+            opacity: part.alpha;
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2 + root.spot.x * root.way;
+            y: (parent.height - self.height) / 2 + root.spot.y * root.way;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            border-width: 2px;
+            border-color: Night.ground;
+            background: Night.text;
+        }
+    }
+
+    texts := VerticalLayout {
+        y: root.size + 54px;
+        width: parent.width;
+        height: self.preferred-height;
+        padding-left: 8px;
+        padding-right: 8px;
+        if root.data.word != "": Label {
+            text: root.data.word;
+            font-size: 13px;
+            font-weight: 600;
+            color: #6fd6a8;
+            horizontal-alignment: center;
+        }
+
+        Label {
+            text: root.data.rest;
+            font-size: root.width < 170px ? 13px : 15px;
+            color: Night.soft;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        Label {
+            text: root.data.reach;
+            font-size: root.width < 170px ? 13px : 15px;
+            color: Night.soft;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        Label {
+            text: root.data.verdict;
+            font-size: root.width < 170px ? 13px : 15px;
+            font-weight: 600;
+            color: root.data.tone == 1 ? #6fd6a8 : root.data.tone == 2 ? Theme.amber : Night.text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.data.ready: HorizontalLayout {
+            padding-top: 8px;
+            spacing: 6px;
+            alignment: center;
+            Word {
+                text: "Before";
+                chosen: !root.data.after;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                activate => {
+                    root.compare(false);
+                }
+            }
+
+            Word {
+                text: "After";
+                chosen: root.data.after;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                activate => {
+                    root.compare(true);
+                }
+            }
+        }
+
+        if root.data.as-is: HorizontalLayout {
+            padding-top: 8px;
+            alignment: center;
+            Soft {
+                text: "It goes no further";
+                size: 15px;
+                pad: 10px;
+                activate => {
+                    root.as-is();
+                    Nav.ask("meter-start-over");
+                }
+            }
+        }
+
+        if root.data.slider: Zone {
+            padding-top: 8px;
+            stick: root.name;
+            value: root.data.value;
+            enabled: root.enabled;
+            moved(value) => {
+                root.zone(value);
+            }
+        }
+    }
+}
+
+// Both sticks side by side, and the button to measure again.
+export component Meters inherits VerticalLayout {
+    in property <[SpotData]> spots;
+    in property <[TrailPart]> trail-left;
+    in property <[TrailPart]> trail-right;
+    in property <[MeterData]> meters;
+    // What to do now, or why it cannot be calibrated.
+    in property <string> line;
+    in property <bool> calibrating;
+    in property <bool> can-calibrate;
+    in property <bool> can-normal;
+    // False while a save runs.
+    in property <bool> enabled: true;
+    callback start-over;
+    callback calibrate;
+    callback cancel;
+    callback normal;
+    callback zone(int, int);
+    callback compare(int, bool);
+    callback as-is(int);
+    spacing: 10px;
+    if root.line != "": Label {
+        text: root.line;
+        color: root.calibrating ? Night.text : Night.soft;
+        font-weight: root.calibrating ? 600 : 400;
+        wrap: word-wrap;
+        horizontal-alignment: left;
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        StickMeter {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            name: "Left stick";
+            spot: root.spots[0];
+            trail: root.trail-left;
+            data: root.meters[0];
+            enabled: root.enabled;
+            zone(value) => {
+                root.zone(0, value);
+            }
+            compare(after) => {
+                root.compare(0, after);
+            }
+            as-is => {
+                root.as-is(0);
+            }
+        }
+
+        StickMeter {
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            name: "Right stick";
+            spot: root.spots[1];
+            trail: root.trail-right;
+            data: root.meters[1];
+            enabled: root.enabled;
+            zone(value) => {
+                root.zone(1, value);
+            }
+            compare(after) => {
+                root.compare(1, after);
+            }
+            as-is => {
+                root.as-is(1);
+            }
+        }
+    }
+
+    // Wraps where the page is narrow.
+    FlexboxLayout {
+        flex-wrap: wrap;
+        spacing-horizontal: 10px;
+        spacing-vertical: 10px;
+        // Each goes with what it did; the focus goes to the next that stays.
+        if root.calibrating: Soft {
+            text: "Cancel";
+            spot: "meter-cancel";
+            activate => {
+                root.cancel();
+                Nav.ask(root.can-calibrate ? "meter-calibrate" : "meter-start-over");
+            }
+        }
+
+        Soft {
+            text: "Start over";
+            spot: "meter-start-over";
+            activate => {
+                root.start-over();
+            }
+        }
+
+        if root.can-calibrate: Soft {
+            text: "Calibrate";
+            spot: "meter-calibrate";
+            activate => {
+                root.calibrate();
+                Nav.ask(root.calibrating ? "meter-cancel" : "meter-start-over");
+            }
+        }
+
+        if root.can-normal: Soft {
+            text: "Back to normal";
+            activate => {
+                root.normal();
+                Nav.ask(root.can-calibrate ? "meter-calibrate" : "meter-start-over");
+            }
+        }
+    }
+}

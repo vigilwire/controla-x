@@ -1,0 +1,13 @@
+[package]
+name = "controla-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "controla-x-save"
+path = "src/main.rs"
+
+[dependencies]
+controla-core = { path = "../core" }
+libc = "0.2"

@@ -1,0 +1,11 @@
+# Controla-X: gives a controller what this PC keeps for it, each time it
+# connects: the settings of a controller without paddles and the stick
+# correction of any gamepad, the Elite too. Nothing is kept for most
+# controllers, and then nothing happens. The driver sends "change" once the
+# serial number is known.
+ACTION=="bind|change", SUBSYSTEM=="xone-gip", DRIVER=="xone-gip-gamepad", RUN+="/usr/lib/controla-x/controla-x-save --restore %k"
+# Over Bluetooth the same, with the Controla-X Bluetooth driver: the
+# settings of a controller without paddles and the stick correction, kept
+# apart from the adapter and the cable. The name is the HID device, new at
+# each connection.
+ACTION=="bind", SUBSYSTEM=="hid", DRIVER=="xpadneo", RUN+="/usr/lib/controla-x/controla-x-save --restore %k"

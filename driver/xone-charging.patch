@@ -1,0 +1,189 @@
+diff -ru a/bus/bus.h b/bus/bus.h
+--- a/bus/bus.h	2026-12-23 10:13:24.000000000 -0500
++++ b/bus/bus.h	2026-12-25 16:11:19.000000000 -0500
+@@ -92,7 +92,8 @@
+ struct gip_driver_ops {
+ 	int (*battery)(struct gip_client *client,
+ 		       enum gip_battery_type type,
+-		       enum gip_battery_level level);
++		       enum gip_battery_level level,
++		       enum gip_battery_charge charge);
+ 	int (*authenticate)(struct gip_client *client, void *data, u32 len);
+ 	int (*authenticated)(struct gip_client *client);
+ 	int (*guide_button)(struct gip_client *client, bool down);
+diff -ru a/bus/protocol.c b/bus/protocol.c
+--- a/bus/protocol.c	2026-12-25 16:11:19.466685349 -0500
++++ b/bus/protocol.c	2026-12-25 16:11:19.000000000 -0500
+@@ -22,6 +22,7 @@
+ 
+ #define GIP_BATT_LEVEL GENMASK(1, 0)
+ #define GIP_BATT_TYPE GENMASK(3, 2)
++#define GIP_BATT_CHARGE GENMASK(5, 4)
+ #define GIP_STATUS_CONNECTED BIT(7)
+ 
+ #define GIP_VKEY_LEFT_WIN 0x5b
+@@ -1225,7 +1226,7 @@
+ {
+ 	struct gip_pkt_status *pkt = data;
+ 	int err = 0;
+-	u8 batt_type, batt_lvl;
++	u8 batt_type, batt_lvl, batt_charge;
+ 
+ 	/* some devices occasionally send larger status packets */
+ 	if (len < sizeof(*pkt))
+@@ -1241,12 +1242,14 @@
+ 
+ 	batt_type = FIELD_GET(GIP_BATT_TYPE, pkt->status);
+ 	batt_lvl = FIELD_GET(GIP_BATT_LEVEL, pkt->status);
++	batt_charge = FIELD_GET(GIP_BATT_CHARGE, pkt->status);
+ 
+ 	if (down_trylock(&client->drv_lock))
+ 		return gip_drop_busy_pkt(client, __func__);
+ 
+ 	if (client->drv && client->drv->ops.battery)
+-		err = client->drv->ops.battery(client, batt_type, batt_lvl);
++		err = client->drv->ops.battery(client, batt_type, batt_lvl,
++					       batt_charge);
+ 
+ 	up(&client->drv_lock);
+ 
+diff -ru a/bus/protocol.h b/bus/protocol.h
+--- a/bus/protocol.h	2026-12-23 10:13:24.000000000 -0500
++++ b/bus/protocol.h	2026-12-25 16:11:19.000000000 -0500
+@@ -29,6 +29,13 @@
+ 	GIP_BATT_LEVEL_FULL = 0x03,
+ };
+ 
++/* MS-GIPUSB 3.1.5.5.2.2.1, status field, bits 5:4 */
++enum gip_battery_charge {
++	GIP_BATT_CHARGE_NONE = 0x00,
++	GIP_BATT_CHARGE_ACTIVE = 0x01,
++	GIP_BATT_CHARGE_ERROR = 0x02,
++};
++
+ enum gip_power_mode {
+ 	GIP_PWR_ON = 0x00,
+ 	GIP_PWR_SLEEP = 0x01,
+diff -ru a/driver/common.c b/driver/common.c
+--- a/driver/common.c	2026-12-23 10:13:24.000000000 -0500
++++ b/driver/common.c	2026-12-25 16:11:19.000000000 -0500
+@@ -80,12 +80,15 @@
+ 
+ void gip_report_battery(struct gip_battery *batt,
+ 			enum gip_battery_type type,
+-			enum gip_battery_level level)
++			enum gip_battery_level level,
++			enum gip_battery_charge charge)
+ {
+ 	struct power_supply *supply;
+ 
+ 	if (type == GIP_BATT_TYPE_NONE)
+ 		batt->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
++	else if (charge == GIP_BATT_CHARGE_ACTIVE)
++		batt->status = POWER_SUPPLY_STATUS_CHARGING;
+ 	else
+ 		batt->status = POWER_SUPPLY_STATUS_DISCHARGING;
+ 
+diff -ru a/driver/common.h b/driver/common.h
+--- a/driver/common.h	2026-12-23 10:13:24.000000000 -0500
++++ b/driver/common.h	2026-12-25 16:11:19.000000000 -0500
+@@ -40,7 +40,8 @@
+ 		     const char *name);
+ void gip_report_battery(struct gip_battery *batt,
+ 			enum gip_battery_type type,
+-			enum gip_battery_level level);
++			enum gip_battery_level level,
++			enum gip_battery_charge charge);
+ 
+ int gip_init_led(struct gip_led *led, struct gip_client *client);
+ 
+diff -ru a/driver/gamepad.c b/driver/gamepad.c
+--- a/driver/gamepad.c	2026-12-25 16:11:19.466685349 -0500
++++ b/driver/gamepad.c	2026-12-25 16:11:19.000000000 -0500
+@@ -430,11 +430,12 @@
+ 
+ static int gip_gamepad_op_battery(struct gip_client *client,
+ 				  enum gip_battery_type type,
+-				  enum gip_battery_level level)
++				  enum gip_battery_level level,
++				  enum gip_battery_charge charge)
+ {
+ 	struct gip_gamepad *gamepad = dev_get_drvdata(&client->dev);
+ 
+-	gip_report_battery(&gamepad->battery, type, level);
++	gip_report_battery(&gamepad->battery, type, level, charge);
+ 
+ 	return 0;
+ }
+diff -ru a/driver/headset.c b/driver/headset.c
+--- a/driver/headset.c	2026-12-23 10:13:24.000000000 -0500
++++ b/driver/headset.c	2026-12-25 16:11:19.000000000 -0500
+@@ -531,11 +531,12 @@
+ 
+ static int gip_headset_op_battery(struct gip_client *client,
+ 				  enum gip_battery_type type,
+-				  enum gip_battery_level level)
++				  enum gip_battery_level level,
++				  enum gip_battery_charge charge)
+ {
+ 	struct gip_headset *headset = dev_get_drvdata(&client->dev);
+ 
+-	gip_report_battery(&headset->battery, type, level);
++	gip_report_battery(&headset->battery, type, level, charge);
+ 
+ 	return 0;
+ }
+diff -ru a/driver/madcatz_glam.c b/driver/madcatz_glam.c
+--- a/driver/madcatz_glam.c	2026-12-23 10:13:24.000000000 -0500
++++ b/driver/madcatz_glam.c	2026-12-25 16:11:19.000000000 -0500
+@@ -85,11 +85,12 @@
+ 
+ static int gip_glam_op_battery(struct gip_client *client,
+ 			       enum gip_battery_type type,
+-			       enum gip_battery_level level)
++			       enum gip_battery_level level,
++			       enum gip_battery_charge charge)
+ {
+ 	struct gip_glam *glam = dev_get_drvdata(&client->dev);
+ 
+-	gip_report_battery(&glam->battery, type, level);
++	gip_report_battery(&glam->battery, type, level, charge);
+ 
+ 	return 0;
+ }
+diff -ru a/driver/madcatz_strat.c b/driver/madcatz_strat.c
+--- a/driver/madcatz_strat.c	2026-12-23 10:13:24.000000000 -0500
++++ b/driver/madcatz_strat.c	2026-12-25 16:11:19.000000000 -0500
+@@ -76,11 +76,12 @@
+ 
+ static int gip_strat_op_battery(struct gip_client *client,
+ 				enum gip_battery_type type,
+-				enum gip_battery_level level)
++				enum gip_battery_level level,
++				enum gip_battery_charge charge)
+ {
+ 	struct gip_strat *strat = dev_get_drvdata(&client->dev);
+ 
+-	gip_report_battery(&strat->battery, type, level);
++	gip_report_battery(&strat->battery, type, level, charge);
+ 
+ 	return 0;
+ }
+diff -ru a/driver/pdp_jaguar.c b/driver/pdp_jaguar.c
+--- a/driver/pdp_jaguar.c	2026-12-23 10:13:24.000000000 -0500
++++ b/driver/pdp_jaguar.c	2026-12-25 16:11:19.000000000 -0500
+@@ -75,11 +75,12 @@
+ 
+ static int gip_jaguar_op_battery(struct gip_client *client,
+ 				 enum gip_battery_type type,
+-				 enum gip_battery_level level)
++				 enum gip_battery_level level,
++				 enum gip_battery_charge charge)
+ {
+ 	struct gip_jaguar *guitar = dev_get_drvdata(&client->dev);
+ 
+-	gip_report_battery(&guitar->battery, type, level);
++	gip_report_battery(&guitar->battery, type, level, charge);
+ 
+ 	return 0;
+ }

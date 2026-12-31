@@ -1,0 +1,528 @@
+diff --git a/driver/gamepad.c b/driver/gamepad.c
+index a1c0209..9274c8b 100644
+--- a/driver/gamepad.c
++++ b/driver/gamepad.c
+@@ -10,6 +10,7 @@
+ #include <linux/workqueue.h>
+ 
+ #include "common.h"
++#include "pc_settings.h"
+ #include "../auth/auth.h"
+ 
+ /*
+@@ -58,6 +59,10 @@ static unsigned int idle_timeout;
+ module_param(idle_timeout, uint, 0644);
+ MODULE_PARM_DESC(idle_timeout, "Power off the gamepad after this many minutes without input (at most 14400, i.e. 10 days), 0 = never");
+ 
++/* wait for the serial number, then ask again this many times */
++#define GIP_GP_SERIAL_DELAY msecs_to_jiffies(300)
++#define GIP_GP_SERIAL_TRIES 10
++
+ /* button offset from end of packet */
+ #define GIP_GP_BTN_SHARE_OFFSET 18
+ 
+@@ -99,6 +104,22 @@ enum gip_gamepad_button {
+ 	GIP_GP_BTN_STICK_R = BIT(15),
+ };
+ 
++/* the PC settings use the bit numbers of the input packet */
++static_assert(PC_MASK(PC_BIT_MENU) == GIP_GP_BTN_MENU);
++static_assert(PC_MASK(PC_BIT_VIEW) == GIP_GP_BTN_VIEW);
++static_assert(PC_MASK(PC_BIT_A) == GIP_GP_BTN_A);
++static_assert(PC_MASK(PC_BIT_B) == GIP_GP_BTN_B);
++static_assert(PC_MASK(PC_BIT_X) == GIP_GP_BTN_X);
++static_assert(PC_MASK(PC_BIT_Y) == GIP_GP_BTN_Y);
++static_assert(PC_MASK(PC_BIT_DPAD_U) == GIP_GP_BTN_DPAD_U);
++static_assert(PC_MASK(PC_BIT_DPAD_D) == GIP_GP_BTN_DPAD_D);
++static_assert(PC_MASK(PC_BIT_DPAD_L) == GIP_GP_BTN_DPAD_L);
++static_assert(PC_MASK(PC_BIT_DPAD_R) == GIP_GP_BTN_DPAD_R);
++static_assert(PC_MASK(PC_BIT_BUMPER_L) == GIP_GP_BTN_BUMPER_L);
++static_assert(PC_MASK(PC_BIT_BUMPER_R) == GIP_GP_BTN_BUMPER_R);
++static_assert(PC_MASK(PC_BIT_STICK_L) == GIP_GP_BTN_STICK_L);
++static_assert(PC_MASK(PC_BIT_STICK_R) == GIP_GP_BTN_STICK_R);
++
+ enum gip_gamepad_paddle {
+ 	GIP_GP_BTN_P1 = BIT(0),
+ 	GIP_GP_BTN_P2 = BIT(1),
+@@ -189,6 +210,18 @@ struct gip_gamepad {
+ 
+ 	struct gip_gamepad_rumble rumble;
+ 
++	/*
++	 * Settings kept by the PC, only used without paddle support. The
++	 * packet handler, the rumble function and the sysfs file each take a
++	 * copy or replace all of it under the lock.
++	 */
++	struct {
++		spinlock_t lock;
++		struct pc_settings s;
++		struct delayed_work serial_work;
++		u8 serial_tries;
++	} pc;
++
+ 	struct {
+ 		struct delayed_work work;
+ 		struct gip_gamepad_pkt_input ref;
+@@ -222,6 +255,41 @@ static bool gip_gamepad_idle_delta(__le16 a, __le16 b, bool is_signed,
+ 	return abs(va - vb) > limit;
+ }
+ 
++static void gip_gamepad_pc_get(struct gip_gamepad *gamepad,
++			       struct pc_settings *s)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&gamepad->pc.lock, flags);
++	*s = gamepad->pc.s;
++	spin_unlock_irqrestore(&gamepad->pc.lock, flags);
++}
++
++/*
++ * The PC finds the settings of a gamepad by its serial number. The reply to
++ * the first request can come after the bind event, or get lost: ask again,
++ * and tell user space once it is here.
++ */
++static void gip_gamepad_serial_work(struct work_struct *work)
++{
++	struct gip_gamepad *gamepad = container_of(to_delayed_work(work),
++						   typeof(*gamepad),
++						   pc.serial_work);
++	struct gip_client *client = gamepad->client;
++
++	if (client->serial.len) {
++		kobject_uevent(&client->dev.kobj, KOBJ_CHANGE);
++		return;
++	}
++
++	if (!gamepad->pc.serial_tries)
++		return;
++
++	gamepad->pc.serial_tries--;
++	gip_send_get_serial_number(client);
++	schedule_delayed_work(&gamepad->pc.serial_work, GIP_GP_SERIAL_DELAY);
++}
++
+ /* compare against the state at the last activity, not the last packet */
+ static bool gip_gamepad_idle_activity(struct gip_gamepad *gamepad,
+ 				      struct gip_gamepad_pkt_input *pkt)
+@@ -355,17 +423,32 @@ static int gip_gamepad_queue_rumble(struct input_dev *dev, void *data,
+ 				    struct ff_effect *effect)
+ {
+ 	struct gip_gamepad_rumble *rumble = input_get_drvdata(dev);
++	struct gip_gamepad *gamepad = rumble->parent;
+ 	u32 mag_left = effect->u.rumble.strong_magnitude;
+ 	u32 mag_right = effect->u.rumble.weak_magnitude;
++	struct pc_settings s;
+ 	unsigned long flags;
++	u8 left, right;
+ 
+ 	if (effect->type != FF_RUMBLE)
+ 		return 0;
+ 
++	if (gamepad->paddle_support == PADDLE_NONE) {
++		/* taken before the rumble lock, the two never nest */
++		gip_gamepad_pc_get(gamepad, &s);
++		left = pc_settings_rumble(mag_left,
++					  s.b[PC_SETTINGS_IDX_GRIP_L]);
++		right = pc_settings_rumble(mag_right,
++					   s.b[PC_SETTINGS_IDX_GRIP_R]);
++	} else {
++		left = (mag_left * GIP_GP_RUMBLE_MAX + S16_MAX) / U16_MAX;
++		right = (mag_right * GIP_GP_RUMBLE_MAX + S16_MAX) / U16_MAX;
++	}
++
+ 	spin_lock_irqsave(&rumble->lock, flags);
+ 
+-	rumble->pkt.left = (mag_left * GIP_GP_RUMBLE_MAX + S16_MAX) / U16_MAX;
+-	rumble->pkt.right = (mag_right * GIP_GP_RUMBLE_MAX + S16_MAX) / U16_MAX;
++	rumble->pkt.left = left;
++	rumble->pkt.right = right;
+ 	rumble->retries = 0;
+ 
+ 	/*
+@@ -618,11 +701,17 @@ static int gip_gamepad_op_input(struct gip_client *client, void *data, u32 len)
+ 	u8 share_offset = GIP_GP_BTN_SHARE_OFFSET;
+ 	u8 share = 0;
+ 	bool active;
++	struct pc_settings s;
++	u32 out;
++	u16 trigger_left, trigger_right;
++	int share_down;
+ 
+ 	if (len < sizeof(*pkt))
+ 		return -EINVAL;
+ 
+ 	buttons = le16_to_cpu(pkt->buttons);
++	trigger_left = le16_to_cpu(pkt->trigger_left);
++	trigger_right = le16_to_cpu(pkt->trigger_right);
+ 
+ 	/* share button byte is always at fixed offset from end of packet */
+ 	if (gamepad->supports_share) {
+@@ -633,11 +722,30 @@ static int gip_gamepad_op_input(struct gip_client *client, void *data, u32 len)
+ 			return -EINVAL;
+ 
+ 		share = ((u8 *)data)[len - share_offset];
+-		input_report_key(dev, KEY_RECORD, share);
+ 	}
+ 
+ 	gip_gamepad_move_triggers(&gamepad->rumble, pkt);
+ 
++	/*
++	 * Without paddles the PC settings apply. Only the reported values
++	 * change: pkt and share stay raw for the idle check.
++	 */
++	share_down = !!share;
++	if (gamepad->paddle_support == PADDLE_NONE) {
++		gip_gamepad_pc_get(gamepad, &s);
++		out = pc_settings_map(&s, buttons |
++				      (share_down ? PC_MASK(PC_BIT_SHARE) : 0));
++		buttons = (u16)out;
++		share_down = pc_settings_down(out, PC_BIT_SHARE);
++		trigger_left = pc_settings_trigger(trigger_left,
++				s.b[PC_SETTINGS_IDX_TRIGGER_L]);
++		trigger_right = pc_settings_trigger(trigger_right,
++				s.b[PC_SETTINGS_IDX_TRIGGER_R]);
++	}
++
++	if (gamepad->supports_share)
++		input_report_key(dev, KEY_RECORD, share_down);
++
+ 	input_report_key(dev, BTN_START, buttons & GIP_GP_BTN_MENU);
+ 	input_report_key(dev, BTN_SELECT, buttons & GIP_GP_BTN_VIEW);
+ 	input_report_key(dev, BTN_A, buttons & GIP_GP_BTN_A);
+@@ -703,8 +811,8 @@ static int gip_gamepad_op_input(struct gip_client *client, void *data, u32 len)
+ 	input_report_abs(dev, ABS_RX, (s16)le16_to_cpu(pkt->stick_right_x));
+ 	input_report_abs(dev, ABS_Y, ~(s16)le16_to_cpu(pkt->stick_left_y));
+ 	input_report_abs(dev, ABS_RY, ~(s16)le16_to_cpu(pkt->stick_right_y));
+-	input_report_abs(dev, ABS_Z, le16_to_cpu(pkt->trigger_left));
+-	input_report_abs(dev, ABS_RZ, le16_to_cpu(pkt->trigger_right));
++	input_report_abs(dev, ABS_Z, trigger_left);
++	input_report_abs(dev, ABS_RZ, trigger_right);
+ 	input_report_abs(dev, ABS_HAT0X, !!(buttons & GIP_GP_BTN_DPAD_R) -
+ 					 !!(buttons & GIP_GP_BTN_DPAD_L));
+ 	input_report_abs(dev, ABS_HAT0Y, !!(buttons & GIP_GP_BTN_DPAD_D) -
+@@ -732,6 +840,7 @@ static void gip_gamepad_remove(struct gip_client *client)
+ 	unsigned long flags;
+ 
+ 	cancel_delayed_work_sync(&gamepad->idle.work);
++	cancel_delayed_work_sync(&gamepad->pc.serial_work);
+ 
+ 	/* unregistering the input device later stops effects still playing */
+ 	spin_lock_irqsave(&gamepad->rumble.lock, flags);
+@@ -770,6 +879,12 @@ static int gip_gamepad_probe(struct gip_client *client)
+ 
+ 	gip_gamepad_query_paddles(gamepad);
+ 
++	/* before rumble and input: a zeroed range or strength is no default */
++	spin_lock_init(&gamepad->pc.lock);
++	pc_settings_default(&gamepad->pc.s);
++	gamepad->pc.serial_tries = GIP_GP_SERIAL_TRIES;
++	INIT_DELAYED_WORK(&gamepad->pc.serial_work, gip_gamepad_serial_work);
++
+ 	/*
+ 	 * xpad sends this for all Elite 2 firmware versions,
+ 	 * but it seems to be only necessary for 5.11 paddles.
+@@ -803,6 +918,11 @@ static int gip_gamepad_probe(struct gip_client *client)
+ 	dev_set_drvdata(&client->dev, gamepad);
+ 	gip_gamepad_idle_touch(gamepad);
+ 
++	/* before authentication: if that fails, removing cancels it */
++	if (gamepad->paddle_support == PADDLE_NONE)
++		schedule_delayed_work(&gamepad->pc.serial_work,
++				      GIP_GP_SERIAL_DELAY);
++
+ 	/*
+ 	 * Last, because the answer is dropped until probe has returned. The
+ 	 * gamepad doesn't send it again, and disconnects a few seconds later.
+@@ -819,7 +939,73 @@ static int gip_gamepad_probe(struct gip_client *client)
+ 	return 0;
+ }
+ 
++static ssize_t settings_show(struct device *dev,
++			     struct device_attribute *attr, char *buf)
++{
++	struct gip_gamepad *gamepad = dev_get_drvdata(dev);
++	struct pc_settings s;
++
++	if (!gamepad)
++		return -ENODEV;
++
++	gip_gamepad_pc_get(gamepad, &s);
++
++	return sysfs_emit(buf, "%*phN\n", PC_SETTINGS_LEN, s.b);
++}
++
++static ssize_t settings_store(struct device *dev,
++			      struct device_attribute *attr,
++			      const char *buf, size_t count)
++{
++	struct gip_gamepad *gamepad = dev_get_drvdata(dev);
++	struct pc_settings s;
++	unsigned long flags;
++
++	if (!gamepad)
++		return -ENODEV;
++
++	/* whole or not at all */
++	if (!pc_settings_parse(buf, count, &s))
++		return -EINVAL;
++
++	spin_lock_irqsave(&gamepad->pc.lock, flags);
++	gamepad->pc.s = s;
++	spin_unlock_irqrestore(&gamepad->pc.lock, flags);
++
++	return count;
++}
++
++static DEVICE_ATTR_RW(settings);
++
++static struct attribute *gip_gamepad_attrs[] = {
++	&dev_attr_settings.attr,
++	NULL,
++};
++
++/* the Elite keeps its settings in the controller */
++static umode_t gip_gamepad_attr_visible(struct kobject *kobj,
++					struct attribute *attr, int n)
++{
++	struct gip_gamepad *gamepad = dev_get_drvdata(kobj_to_dev(kobj));
++
++	if (!gamepad || gamepad->paddle_support != PADDLE_NONE)
++		return 0;
++
++	return attr->mode;
++}
++
++static const struct attribute_group gip_gamepad_group = {
++	.attrs = gip_gamepad_attrs,
++	.is_visible = gip_gamepad_attr_visible,
++};
++
++static const struct attribute_group *gip_gamepad_groups[] = {
++	&gip_gamepad_group,
++	NULL,
++};
++
+ static struct gip_driver gip_gamepad_driver = {
++	.drv.dev_groups = gip_gamepad_groups,
+ 	.name = "xone-gip-gamepad",
+ 	.class = "Windows.Xbox.Input.Gamepad",
+ 	.ops = {
+diff --git a/driver/pc_settings.h b/driver/pc_settings.h
+new file mode 100644
+index 0000000..98fa5d8
+--- /dev/null
++++ b/driver/pc_settings.h
+@@ -0,0 +1,212 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Settings kept by the PC for gamepads without paddles: button mapping,
++ * trigger range and vibration strength.
++ *
++ * Pure logic without kernel calls, so that a userspace test can include
++ * this file as it is.
++ *
++ * Format: 18 bytes, shown and written as 36 lower-case hex digits.
++ *   0      format, always 1
++ *   1-12   what A, B, X, Y, Up, Down, Left, Right, LB, RB, LS, RS send
++ *   13     what Share sends
++ *   14-15  left, right trigger: pull in percent that gives full power
++ *   16-17  left, right grip vibration in percent
++ *
++ * A button target is a bit number of the output mask: 0 sends nothing,
++ * 4-15 are the gamepad buttons in input packet order, 16 is Share.
++ */
++
++#pragma once
++
++#ifdef __KERNEL__
++#include <linux/types.h>
++#else
++#include <stddef.h>
++#include <stdint.h>
++typedef uint8_t u8;
++typedef uint16_t u16;
++typedef uint32_t u32;
++#endif
++
++#define PC_SETTINGS_LEN 18
++#define PC_SETTINGS_HEX_LEN (PC_SETTINGS_LEN * 2)
++#define PC_SETTINGS_FORMAT 0x01
++
++#define PC_SETTINGS_IDX_FORMAT 0
++#define PC_SETTINGS_IDX_BUTTONS 1
++#define PC_SETTINGS_IDX_SHARE 13
++#define PC_SETTINGS_IDX_TRIGGER_L 14
++#define PC_SETTINGS_IDX_TRIGGER_R 15
++#define PC_SETTINGS_IDX_GRIP_L 16
++#define PC_SETTINGS_IDX_GRIP_R 17
++
++/* mappable buttons: A to RS (12) and Share */
++#define PC_SETTINGS_SOURCES 13
++
++/* bit numbers of the button mask, the same as in the input packet */
++#define PC_BIT_MENU 2
++#define PC_BIT_VIEW 3
++#define PC_BIT_A 4
++#define PC_BIT_B 5
++#define PC_BIT_X 6
++#define PC_BIT_Y 7
++#define PC_BIT_DPAD_U 8
++#define PC_BIT_DPAD_D 9
++#define PC_BIT_DPAD_L 10
++#define PC_BIT_DPAD_R 11
++#define PC_BIT_BUMPER_L 12
++#define PC_BIT_BUMPER_R 13
++#define PC_BIT_STICK_L 14
++#define PC_BIT_STICK_R 15
++#define PC_BIT_SHARE 16
++
++#define PC_MASK(bit) ((u32)1 << (bit))
++
++#define PC_TARGET_NOTHING 0x00
++#define PC_TARGET_FIRST PC_BIT_A
++#define PC_TARGET_LAST PC_BIT_SHARE
++
++#define PC_TRIGGER_MAX 1023
++
++struct pc_settings {
++	u8 b[PC_SETTINGS_LEN];
++};
++
++/* bit of the mask that source n (0 = A ... 11 = RS, 12 = Share) is read from */
++static inline unsigned int pc_settings_source_bit(unsigned int n)
++{
++	return n < PC_SETTINGS_SOURCES - 1 ? PC_BIT_A + n : PC_BIT_SHARE;
++}
++
++static inline void pc_settings_default(struct pc_settings *s)
++{
++	unsigned int n;
++
++	s->b[PC_SETTINGS_IDX_FORMAT] = PC_SETTINGS_FORMAT;
++	for (n = 0; n < PC_SETTINGS_SOURCES; n++)
++		s->b[PC_SETTINGS_IDX_BUTTONS + n] = pc_settings_source_bit(n);
++	s->b[PC_SETTINGS_IDX_TRIGGER_L] = 100;
++	s->b[PC_SETTINGS_IDX_TRIGGER_R] = 100;
++	s->b[PC_SETTINGS_IDX_GRIP_L] = 100;
++	s->b[PC_SETTINGS_IDX_GRIP_R] = 100;
++}
++
++static inline int pc_settings_valid(const struct pc_settings *s)
++{
++	unsigned int i;
++	u8 v;
++
++	if (s->b[PC_SETTINGS_IDX_FORMAT] != PC_SETTINGS_FORMAT)
++		return 0;
++
++	for (i = PC_SETTINGS_IDX_BUTTONS; i <= PC_SETTINGS_IDX_SHARE; i++) {
++		v = s->b[i];
++		if (v != PC_TARGET_NOTHING &&
++		    (v < PC_TARGET_FIRST || v > PC_TARGET_LAST))
++			return 0;
++	}
++
++	for (i = PC_SETTINGS_IDX_TRIGGER_L; i <= PC_SETTINGS_IDX_TRIGGER_R; i++)
++		if (s->b[i] < 1 || s->b[i] > 100)
++			return 0;
++
++	for (i = PC_SETTINGS_IDX_GRIP_L; i <= PC_SETTINGS_IDX_GRIP_R; i++)
++		if (s->b[i] > 100)
++			return 0;
++
++	return 1;
++}
++
++/* lower-case hex digit only, -1 for anything else */
++static inline int pc_settings_hex_digit(char c)
++{
++	if (c >= '0' && c <= '9')
++		return c - '0';
++	if (c >= 'a' && c <= 'f')
++		return c - 'a' + 10;
++	return -1;
++}
++
++/*
++ * Parse 36 lower-case hex digits, optionally followed by one newline, and
++ * check the values. Returns 1 and fills @out only when all of it is valid,
++ * otherwise returns 0 and leaves @out alone.
++ */
++static inline int pc_settings_parse(const char *buf, size_t len,
++				    struct pc_settings *out)
++{
++	struct pc_settings s;
++	unsigned int i;
++	int hi, lo;
++
++	if (len == PC_SETTINGS_HEX_LEN + 1 && buf[PC_SETTINGS_HEX_LEN] == '\n')
++		len--;
++	if (len != PC_SETTINGS_HEX_LEN)
++		return 0;
++
++	for (i = 0; i < PC_SETTINGS_LEN; i++) {
++		hi = pc_settings_hex_digit(buf[i * 2]);
++		lo = pc_settings_hex_digit(buf[i * 2 + 1]);
++		if (hi < 0 || lo < 0)
++			return 0;
++		s.b[i] = (u8)(hi << 4 | lo);
++	}
++
++	if (!pc_settings_valid(&s))
++		return 0;
++
++	*out = s;
++	return 1;
++}
++
++/*
++ * Map the raw mask (buttons as in the packet, Share at bit 16) to the
++ * output mask. Menu and View pass through, the rest goes where the
++ * settings say; several buttons may share one target.
++ */
++static inline u32 pc_settings_map(const struct pc_settings *s, u32 raw)
++{
++	u32 out = raw & (PC_MASK(PC_BIT_MENU) | PC_MASK(PC_BIT_VIEW));
++	unsigned int n;
++	u8 to;
++
++	for (n = 0; n < PC_SETTINGS_SOURCES; n++) {
++		to = s->b[PC_SETTINGS_IDX_BUTTONS + n];
++		if (to == PC_TARGET_NOTHING)
++			continue;
++		if (raw & PC_MASK(pc_settings_source_bit(n)))
++			out |= PC_MASK(to);
++	}
++
++	return out;
++}
++
++static inline int pc_settings_down(u32 mask, unsigned int bit)
++{
++	return !!(mask & PC_MASK(bit));
++}
++
++/* @percent of the pull gives full power: min(1023, raw * 100 / percent) */
++static inline u16 pc_settings_trigger(u16 raw, u8 percent)
++{
++	u32 v;
++
++	if (!percent)
++		percent = 100;
++
++	v = (u32)raw * 100 / percent;
++	return v > PC_TRIGGER_MAX ? PC_TRIGGER_MAX : (u16)v;
++}
++
++/*
++ * rumble magnitude 0-65535 to motor power 0-100, scaled by @percent and
++ * rounded to the nearest step
++ */
++static inline u8 pc_settings_rumble(u16 magnitude, u8 percent)
++{
++	if (percent > 100)
++		percent = 100;
++
++	return (u8)(((u32)magnitude * percent + 32767) / 65535);
++}

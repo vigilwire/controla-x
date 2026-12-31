@@ -1,0 +1,182 @@
+// One tab per controller and the health pill.
+import { Theme, Label, Btn, Motion } from "widgets.slint";
+
+export struct TabData {
+    name: string,
+    status: string,
+    lines: int,
+    low: bool,
+    charging: bool,
+    frames: int,
+    // A button was pressed on it while the shown one had work open.
+    marked: bool,
+}
+
+// Five lines in a shell. While charging the empty ones fill up one by one,
+// unless the desktop asks for less motion.
+component Battery inherits Rectangle {
+    in property <TabData> data;
+    in property <int> step;
+    in property <color> shell;
+    width: 36px;
+    height: 18px;
+
+    Rectangle {
+        x: 0;
+        width: 32px;
+        border-width: 2px;
+        border-color: root.shell;
+        border-radius: 4px;
+    }
+
+    Rectangle {
+        x: 32px;
+        y: 6px;
+        width: 3px;
+        height: 6px;
+        background: root.shell;
+    }
+
+    for i in 5: Rectangle {
+        x: 4px + i * 5px;
+        y: 4px;
+        width: 4px;
+        height: 10px;
+        background: root.data.low ? #ff8a80 : #58dd72;
+        opacity: i < root.data.lines ? 1 : i < root.data.lines + mod(Motion.calm ? 0 : root.step, max(root.data.frames, 1)) ? 0.4 : 0;
+    }
+}
+
+export component Header inherits Rectangle {
+    in property <[TabData]> tabs;
+    in property <int> selected;
+    in property <int> step;
+    in property <string> health;
+    in property <bool> healthy;
+    in property <bool> checking;
+    // Clear, on the stage of the Buttons page.
+    in property <bool> clear;
+    callback pick(int);
+    callback open-health;
+    height: 76px;
+    background: clear ? transparent : Theme.rail;
+    // Two or more tabs in a small window: less room around each, and a
+    // healthy pill shows only its tick.
+    property <bool> tight: root.width < 600px && root.tabs.length > 1;
+
+    // Ends before the pill; long names are cut off with "...".
+    row := HorizontalLayout {
+        x: 0;
+        width: parent.width - pill.width - 26px;
+        padding-left: 20px;
+        spacing: 6px;
+        alignment: start;
+
+        for tab[i] in root.tabs: Btn {
+            // An equal share of the row when the names don't all fit.
+            width: min(names.preferred-width, (row.width - 20px - (root.tabs.length - 1) * 6px) / root.tabs.length);
+            property <color> ink: i == root.selected ? Theme.text : Theme.soft;
+            property <bool> unknown: tab.status == "Battery unknown" || tab.status == "Battery unknown, Bluetooth";
+            label: tab.name + (unknown ? ", " : ", battery ") + tab.status + (i == root.selected ? ", selected" : "") + (tab.marked ? ", a button was pressed on it" : "");
+            scrolls: false;
+            spot: "pad-" + i;
+            background: i == root.selected && !root.clear ? Theme.bench : transparent;
+            activate => {
+                root.pick(i);
+            }
+
+            names := HorizontalLayout {
+                padding-left: root.tight ? 8px : 16px;
+                padding-right: root.tight ? 8px : 16px;
+                spacing: root.tight ? 8px : 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Battery {
+                        data: tab;
+                        step: root.step;
+                        shell: ink;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Label {
+                        text: tab.name;
+                        color: ink;
+                        font-size: 17px;
+                        font-weight: 600;
+                        overflow: elide;
+                        min-width: root.tight ? 28px : 40px;
+                    }
+
+                    Label {
+                        text: tab.status;
+                        color: ink;
+                        font-size: 13px;
+                        overflow: elide;
+                        min-width: 30px;
+                    }
+                }
+            }
+
+            // A small mark in the corner, also on a tab too narrow for its name:
+            // a button was pressed on it.
+            if tab.marked: Rectangle {
+                x: parent.width - 13px;
+                y: 14px;
+                width: 9px;
+                height: 9px;
+                border-radius: 4.5px;
+                background: Theme.amber;
+            }
+
+            Rectangle {
+                y: parent.height - 4px;
+                height: 4px;
+                background: i != root.selected ? transparent : !root.clear ? Theme.amber : root.tabs.length > 1 ? Theme.text : transparent;
+            }
+        }
+    }
+
+    pill := Btn {
+        x: parent.width - self.width - 20px;
+        y: (parent.height - self.height) / 2;
+        width: face.preferred-width;
+        height: 38px;
+        border-radius: 19px;
+        border-width: 1px;
+        border-color: Theme.line;
+        // Filled when something needs fixing.
+        background: root.healthy ? (self.hovered ? Theme.raised : transparent) : #ffb547;
+        label: root.health + ", open the health list";
+        scrolls: false;
+        spot: "health";
+        activate => {
+            root.open-health();
+        }
+
+        face := HorizontalLayout {
+            padding-left: 15px;
+            padding-right: 15px;
+            spacing: 8px;
+            if root.healthy && !root.checking: VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 14px;
+                    height: 12px;
+                    viewbox-width: 14;
+                    viewbox-height: 12;
+                    commands: "M1 6L5 10L13 2";
+                    stroke: #58dd72;
+                    stroke-width: 2.5px;
+                }
+            }
+
+            if !root.tight || !root.healthy || root.checking: Label {
+                text: root.health;
+                color: root.healthy ? Theme.text : Theme.ink;
+                font-weight: root.healthy ? 500 : 700;
+            }
+        }
+    }
+}

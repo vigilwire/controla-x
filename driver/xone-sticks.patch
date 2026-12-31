@@ -1,0 +1,502 @@
+diff --git a/driver/gamepad.c b/driver/gamepad.c
+index 9274c8b..a297e02 100644
+--- a/driver/gamepad.c
++++ b/driver/gamepad.c
+@@ -11,6 +11,7 @@
+ 
+ #include "common.h"
+ #include "pc_settings.h"
++#include "sticks.h"
+ #include "../auth/auth.h"
+ 
+ /*
+@@ -211,13 +212,17 @@ struct gip_gamepad {
+ 	struct gip_gamepad_rumble rumble;
+ 
+ 	/*
+-	 * Settings kept by the PC, only used without paddle support. The
+-	 * packet handler, the rumble function and the sysfs file each take a
+-	 * copy or replace all of it under the lock.
++	 * Settings kept by the PC. The button, trigger and vibration settings
++	 * are only used without paddle support, the stick correction on every
++	 * gamepad. The packet handler, the rumble function and the sysfs files
++	 * each take a copy or replace all of one part under the lock.
+ 	 */
+ 	struct {
+ 		spinlock_t lock;
+ 		struct pc_settings s;
++		struct sticks_cal sticks;
++		/* last uncorrected X, Y, RX, RY */
++		s32 sticks_raw[STICKS_AXES];
+ 		struct delayed_work serial_work;
+ 		u8 serial_tries;
+ 	} pc;
+@@ -265,6 +270,23 @@ static void gip_gamepad_pc_get(struct gip_gamepad *gamepad,
+ 	spin_unlock_irqrestore(&gamepad->pc.lock, flags);
+ }
+ 
++/*
++ * One packet: keep its uncorrected sticks and take a copy of the settings.
++ */
++static void gip_gamepad_pc_input(struct gip_gamepad *gamepad,
++				 const s32 raw[STICKS_AXES],
++				 struct pc_settings *s,
++				 struct sticks_cal *sticks)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&gamepad->pc.lock, flags);
++	memcpy(gamepad->pc.sticks_raw, raw, sizeof(gamepad->pc.sticks_raw));
++	*s = gamepad->pc.s;
++	*sticks = gamepad->pc.sticks;
++	spin_unlock_irqrestore(&gamepad->pc.lock, flags);
++}
++
+ /*
+  * The PC finds the settings of a gamepad by its serial number. The reply to
+  * the first request can come after the bind event, or get lost: ask again,
+@@ -702,6 +724,8 @@ static int gip_gamepad_op_input(struct gip_client *client, void *data, u32 len)
+ 	u8 share = 0;
+ 	bool active;
+ 	struct pc_settings s;
++	struct sticks_cal sticks;
++	s32 axes[STICKS_AXES];
+ 	u32 out;
+ 	u16 trigger_left, trigger_right;
+ 	int share_down;
+@@ -726,13 +750,22 @@ static int gip_gamepad_op_input(struct gip_client *client, void *data, u32 len)
+ 
+ 	gip_gamepad_move_triggers(&gamepad->rumble, pkt);
+ 
++	/* as the input device reports them without a correction */
++	axes[STICKS_X] = (s16)le16_to_cpu(pkt->stick_left_x);
++	axes[STICKS_Y] = ~(s16)le16_to_cpu(pkt->stick_left_y);
++	axes[STICKS_RX] = (s16)le16_to_cpu(pkt->stick_right_x);
++	axes[STICKS_RY] = ~(s16)le16_to_cpu(pkt->stick_right_y);
++	gip_gamepad_pc_input(gamepad, axes, &s, &sticks);
++
+ 	/*
+-	 * Without paddles the PC settings apply. Only the reported values
+-	 * change: pkt and share stay raw for the idle check.
++	 * The stick correction applies to every gamepad, the other PC
++	 * settings only without paddles. Only the reported values change:
++	 * pkt and share stay raw for the idle check.
+ 	 */
++	sticks_apply(&sticks, axes);
++
+ 	share_down = !!share;
+ 	if (gamepad->paddle_support == PADDLE_NONE) {
+-		gip_gamepad_pc_get(gamepad, &s);
+ 		out = pc_settings_map(&s, buttons |
+ 				      (share_down ? PC_MASK(PC_BIT_SHARE) : 0));
+ 		buttons = (u16)out;
+@@ -807,10 +840,10 @@ static int gip_gamepad_op_input(struct gip_client *client, void *data, u32 len)
+ 				 (series_1 ? GIP_GP_BTN_P3 : GIP_GP_BTN_P4));
+ 	}
+ 
+-	input_report_abs(dev, ABS_X, (s16)le16_to_cpu(pkt->stick_left_x));
+-	input_report_abs(dev, ABS_RX, (s16)le16_to_cpu(pkt->stick_right_x));
+-	input_report_abs(dev, ABS_Y, ~(s16)le16_to_cpu(pkt->stick_left_y));
+-	input_report_abs(dev, ABS_RY, ~(s16)le16_to_cpu(pkt->stick_right_y));
++	input_report_abs(dev, ABS_X, axes[STICKS_X]);
++	input_report_abs(dev, ABS_RX, axes[STICKS_RX]);
++	input_report_abs(dev, ABS_Y, axes[STICKS_Y]);
++	input_report_abs(dev, ABS_RY, axes[STICKS_RY]);
+ 	input_report_abs(dev, ABS_Z, trigger_left);
+ 	input_report_abs(dev, ABS_RZ, trigger_right);
+ 	input_report_abs(dev, ABS_HAT0X, !!(buttons & GIP_GP_BTN_DPAD_R) -
+@@ -882,6 +915,7 @@ static int gip_gamepad_probe(struct gip_client *client)
+ 	/* before rumble and input: a zeroed range or strength is no default */
+ 	spin_lock_init(&gamepad->pc.lock);
+ 	pc_settings_default(&gamepad->pc.s);
++	sticks_default(&gamepad->pc.sticks);
+ 	gamepad->pc.serial_tries = GIP_GP_SERIAL_TRIES;
+ 	INIT_DELAYED_WORK(&gamepad->pc.serial_work, gip_gamepad_serial_work);
+ 
+@@ -918,10 +952,11 @@ static int gip_gamepad_probe(struct gip_client *client)
+ 	dev_set_drvdata(&client->dev, gamepad);
+ 	gip_gamepad_idle_touch(gamepad);
+ 
+-	/* before authentication: if that fails, removing cancels it */
+-	if (gamepad->paddle_support == PADDLE_NONE)
+-		schedule_delayed_work(&gamepad->pc.serial_work,
+-				      GIP_GP_SERIAL_DELAY);
++	/*
++	 * Every gamepad: the stick correction is found by serial number too.
++	 * Before authentication: if that fails, removing cancels it.
++	 */
++	schedule_delayed_work(&gamepad->pc.serial_work, GIP_GP_SERIAL_DELAY);
+ 
+ 	/*
+ 	 * Last, because the answer is dropped until probe has returned. The
+@@ -977,18 +1012,88 @@ static ssize_t settings_store(struct device *dev,
+ 
+ static DEVICE_ATTR_RW(settings);
+ 
++static ssize_t sticks_show(struct device *dev,
++			   struct device_attribute *attr, char *buf)
++{
++	struct gip_gamepad *gamepad = dev_get_drvdata(dev);
++	struct sticks_cal c;
++	u8 b[STICKS_LEN];
++	unsigned long flags;
++
++	if (!gamepad)
++		return -ENODEV;
++
++	spin_lock_irqsave(&gamepad->pc.lock, flags);
++	c = gamepad->pc.sticks;
++	spin_unlock_irqrestore(&gamepad->pc.lock, flags);
++
++	sticks_encode(&c, b);
++
++	return sysfs_emit(buf, "%*phN\n", STICKS_LEN, b);
++}
++
++static ssize_t sticks_store(struct device *dev,
++			    struct device_attribute *attr,
++			    const char *buf, size_t count)
++{
++	struct gip_gamepad *gamepad = dev_get_drvdata(dev);
++	struct sticks_cal c;
++	unsigned long flags;
++
++	if (!gamepad)
++		return -ENODEV;
++
++	/* whole or not at all */
++	if (!sticks_parse(buf, count, &c))
++		return -EINVAL;
++
++	spin_lock_irqsave(&gamepad->pc.lock, flags);
++	gamepad->pc.sticks = c;
++	spin_unlock_irqrestore(&gamepad->pc.lock, flags);
++
++	return count;
++}
++
++static DEVICE_ATTR_RW(sticks);
++
++static ssize_t sticks_raw_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct gip_gamepad *gamepad = dev_get_drvdata(dev);
++	s32 v[STICKS_AXES];
++	unsigned long flags;
++
++	if (!gamepad)
++		return -ENODEV;
++
++	spin_lock_irqsave(&gamepad->pc.lock, flags);
++	memcpy(v, gamepad->pc.sticks_raw, sizeof(v));
++	spin_unlock_irqrestore(&gamepad->pc.lock, flags);
++
++	return sysfs_emit(buf, "%d %d %d %d\n", v[STICKS_X], v[STICKS_Y],
++			  v[STICKS_RX], v[STICKS_RY]);
++}
++
++static DEVICE_ATTR_RO(sticks_raw);
++
+ static struct attribute *gip_gamepad_attrs[] = {
+ 	&dev_attr_settings.attr,
++	&dev_attr_sticks.attr,
++	&dev_attr_sticks_raw.attr,
+ 	NULL,
+ };
+ 
+-/* the Elite keeps its settings in the controller */
++/* the Elite keeps its button settings in the controller, sticks are for all */
+ static umode_t gip_gamepad_attr_visible(struct kobject *kobj,
+ 					struct attribute *attr, int n)
+ {
+ 	struct gip_gamepad *gamepad = dev_get_drvdata(kobj_to_dev(kobj));
+ 
+-	if (!gamepad || gamepad->paddle_support != PADDLE_NONE)
++	if (!gamepad)
++		return 0;
++
++	if (attr == &dev_attr_settings.attr &&
++	    gamepad->paddle_support != PADDLE_NONE)
+ 		return 0;
+ 
+ 	return attr->mode;
+diff --git a/driver/sticks.h b/driver/sticks.h
+new file mode 100644
+index 0000000..6248ce0
+--- /dev/null
++++ b/driver/sticks.h
+@@ -0,0 +1,274 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Stick correction kept by the PC: center and reach of each axis, and a
++ * round still zone for each stick.
++ *
++ * Pure logic in whole numbers without kernel calls, so that a userspace test
++ * can include this file as it is.
++ *
++ * Format: 27 bytes, shown and written as 54 lower-case hex digits.
++ *   0      format, always 1
++ *   1-24   X, Y, RX, RY: each center, low, high as signed 16 bit, high
++ *          byte first
++ *   25-26  left, right still zone in percent, 0-30
++ *
++ * All values are as the input device reports them without a correction,
++ * Y already turned around. The defaults (center 0, low -32768, high 32767,
++ * no still zone) change nothing.
++ */
++
++#pragma once
++
++#ifdef __KERNEL__
++#include <linux/math64.h>
++#include <linux/types.h>
++#define sticks_div64(a, b) div64_s64(a, b)
++#else
++#include <stddef.h>
++#include <stdint.h>
++typedef uint8_t u8;
++typedef uint32_t u32;
++typedef int16_t s16;
++typedef int32_t s32;
++typedef int64_t s64;
++#define sticks_div64(a, b) ((a) / (b))
++#endif
++
++#define STICKS_LEN 27
++#define STICKS_HEX_LEN (STICKS_LEN * 2)
++#define STICKS_FORMAT 0x01
++
++#define STICKS_MIN (-32768)
++#define STICKS_MAX 32767
++
++/* limits for a correction */
++#define STICKS_CENTER_LIMIT 8192
++#define STICKS_REACH_MIN 19660
++#define STICKS_ZONE_MAX 30
++
++/* axis order of the file and of sticks_apply() */
++enum sticks_axis {
++	STICKS_X,
++	STICKS_Y,
++	STICKS_RX,
++	STICKS_RY,
++	STICKS_AXES,
++};
++
++enum sticks_stick {
++	STICKS_LEFT,
++	STICKS_RIGHT,
++	STICKS_STICKS,
++};
++
++struct sticks_cal {
++	s16 center[STICKS_AXES];
++	s16 low[STICKS_AXES];
++	s16 high[STICKS_AXES];
++	u8 zone[STICKS_STICKS];
++};
++
++static inline void sticks_default(struct sticks_cal *c)
++{
++	unsigned int i;
++
++	for (i = 0; i < STICKS_AXES; i++) {
++		c->center[i] = 0;
++		c->low[i] = STICKS_MIN;
++		c->high[i] = STICKS_MAX;
++	}
++	for (i = 0; i < STICKS_STICKS; i++)
++		c->zone[i] = 0;
++}
++
++static inline int sticks_valid(const struct sticks_cal *c)
++{
++	unsigned int i;
++	s32 center;
++
++	for (i = 0; i < STICKS_AXES; i++) {
++		center = c->center[i];
++		if (center < -STICKS_CENTER_LIMIT ||
++		    center > STICKS_CENTER_LIMIT)
++			return 0;
++		if ((s32)c->high[i] - center < STICKS_REACH_MIN ||
++		    center - (s32)c->low[i] < STICKS_REACH_MIN)
++			return 0;
++	}
++
++	for (i = 0; i < STICKS_STICKS; i++)
++		if (c->zone[i] > STICKS_ZONE_MAX)
++			return 0;
++
++	return 1;
++}
++
++/* the 27 bytes of the file */
++static inline void sticks_encode(const struct sticks_cal *c,
++				 u8 out[STICKS_LEN])
++{
++	unsigned int i, p = 1;
++	u32 v;
++
++	out[0] = STICKS_FORMAT;
++	for (i = 0; i < STICKS_AXES; i++) {
++		v = (u32)(s32)c->center[i];
++		out[p++] = (u8)(v >> 8);
++		out[p++] = (u8)v;
++		v = (u32)(s32)c->low[i];
++		out[p++] = (u8)(v >> 8);
++		out[p++] = (u8)v;
++		v = (u32)(s32)c->high[i];
++		out[p++] = (u8)(v >> 8);
++		out[p++] = (u8)v;
++	}
++	out[p++] = c->zone[STICKS_LEFT];
++	out[p] = c->zone[STICKS_RIGHT];
++}
++
++/* lower-case hex digit only, -1 for anything else */
++static inline int sticks_hex_digit(char c)
++{
++	if (c >= '0' && c <= '9')
++		return c - '0';
++	if (c >= 'a' && c <= 'f')
++		return c - 'a' + 10;
++	return -1;
++}
++
++/* signed 16 bit, high byte first */
++static inline s16 sticks_be16(const u8 *b)
++{
++	s32 v = ((s32)b[0] << 8) | b[1];
++
++	return (s16)(v > STICKS_MAX ? v - 65536 : v);
++}
++
++/*
++ * Parse 54 lower-case hex digits, optionally followed by one newline, and
++ * check the values. Returns 1 and fills @out only when all of it is valid,
++ * otherwise returns 0 and leaves @out alone.
++ */
++static inline int sticks_parse(const char *buf, size_t len,
++			       struct sticks_cal *out)
++{
++	u8 b[STICKS_LEN];
++	struct sticks_cal c;
++	unsigned int i, p = 1;
++	int hi, lo;
++
++	if (len == STICKS_HEX_LEN + 1 && buf[STICKS_HEX_LEN] == '\n')
++		len--;
++	if (len != STICKS_HEX_LEN)
++		return 0;
++
++	for (i = 0; i < STICKS_LEN; i++) {
++		hi = sticks_hex_digit(buf[i * 2]);
++		lo = sticks_hex_digit(buf[i * 2 + 1]);
++		if (hi < 0 || lo < 0)
++			return 0;
++		b[i] = (u8)(hi << 4 | lo);
++	}
++
++	if (b[0] != STICKS_FORMAT)
++		return 0;
++
++	for (i = 0; i < STICKS_AXES; i++) {
++		c.center[i] = sticks_be16(&b[p]);
++		c.low[i] = sticks_be16(&b[p + 2]);
++		c.high[i] = sticks_be16(&b[p + 4]);
++		p += 6;
++	}
++	c.zone[STICKS_LEFT] = b[p];
++	c.zone[STICKS_RIGHT] = b[p + 1];
++
++	if (!sticks_valid(&c))
++		return 0;
++
++	*out = c;
++	return 1;
++}
++
++static inline s32 sticks_clamp(s64 v)
++{
++	if (v < STICKS_MIN)
++		return STICKS_MIN;
++	if (v > STICKS_MAX)
++		return STICKS_MAX;
++	return (s32)v;
++}
++
++/*
++ * One axis: each side of the center scaled by itself, so that the center
++ * gives 0, low gives -32768 and high gives 32767.
++ */
++static inline s32 sticks_axis(s32 v, s32 center, s32 low, s32 high)
++{
++	/* at most 40959 * 32768 < 2^31 within the limits */
++	s32 d = v - center;
++
++	if (d > 0)
++		return sticks_clamp(d * STICKS_MAX / (high - center));
++	if (d < 0)
++		return sticks_clamp(d * -STICKS_MIN / (center - low));
++	return 0;
++}
++
++/* whole-number square root, rounded down */
++static inline u32 sticks_sqrt(u32 n)
++{
++	u32 root = 0, bit = (u32)1 << 30;
++
++	while (bit > n)
++		bit >>= 2;
++
++	while (bit) {
++		if (n >= root + bit) {
++			n -= root + bit;
++			root = (root >> 1) + bit;
++		} else {
++			root >>= 1;
++		}
++		bit >>= 2;
++	}
++
++	return root;
++}
++
++/*
++ * Round still zone of @percent for both axes of one stick: nothing up to
++ * the zone, then the movement starts softly and still reaches full.
++ */
++static inline void sticks_zone(s32 *x, s32 *y, u8 percent)
++{
++	s64 z, r, den;
++
++	if (!percent)
++		return;
++
++	z = (s64)STICKS_MAX * percent / 100;
++	/* at most 2 * 32768^2 = 2^31 */
++	r = sticks_sqrt((u32)((s64)*x * *x + (s64)*y * *y));
++	if (r <= z) {
++		*x = 0;
++		*y = 0;
++		return;
++	}
++
++	den = (STICKS_MAX - z) * r;
++	*x = sticks_clamp(sticks_div64((s64)*x * (r - z) * STICKS_MAX, den));
++	*y = sticks_clamp(sticks_div64((s64)*y * (r - z) * STICKS_MAX, den));
++}
++
++/* @v: X, Y, RX, RY as the input device reports them, corrected in place */
++static inline void sticks_apply(const struct sticks_cal *c,
++				s32 v[STICKS_AXES])
++{
++	unsigned int i;
++
++	for (i = 0; i < STICKS_AXES; i++)
++		v[i] = sticks_axis(v[i], c->center[i], c->low[i], c->high[i]);
++
++	sticks_zone(&v[STICKS_X], &v[STICKS_Y], c->zone[STICKS_LEFT]);
++	sticks_zone(&v[STICKS_RX], &v[STICKS_RY], c->zone[STICKS_RIGHT]);
++}
